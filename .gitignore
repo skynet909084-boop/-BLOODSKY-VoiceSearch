@@ -2,3 +2,12 @@
 **/build/
 local.properties
 app/src/main/assets/model-ru/
+
+# Never commit signing material
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+signing.properties
