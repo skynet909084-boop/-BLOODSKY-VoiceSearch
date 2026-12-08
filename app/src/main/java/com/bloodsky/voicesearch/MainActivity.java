@@ -34,23 +34,27 @@ public class MainActivity extends Activity implements RecognitionListener {
  List<DocumentReader.Passage> passages=new ArrayList<>();
  Model model; SpeechService speech; Recognizer recognizer;
  TextView status, docs, count; EditText query; LinearLayout results; Button mic,add,clear;
- boolean loading=true, importing=false, destroyed=false; int generation=0;
+ boolean loading=true, importing=false; volatile boolean destroyed=false; volatile int generation=0;
+ SearchEngine.Index cachedIndex; List<DocumentReader.Passage> indexedSnapshot; LinearLayout controls,heading; boolean focusMode=false; Button focus;
  Runnable pending; ScrollView scroll; android.webkit.WebView google; int mode=0; String lastWebQuery=""; DocumentReader.Passage displayed; boolean finalSpeech=false;
  int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);return v;}
- Button button(String t){Button b=new Button(this);b.setText(t);b.setAllCaps(false);return b;}
+ Button button(String t){Button b=new Button(this);b.setText(t);b.setAllCaps(false);b.setMinHeight(dp(38));b.setMinimumHeight(dp(38));return b;}
  @Override public void onCreate(Bundle b){
   super.onCreate(b);PDFBoxResourceLoader.init(getApplicationContext());
-  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(16),dp(12),dp(16),dp(12));root.setBackgroundColor(Color.rgb(20,23,30));setContentView(root);
-  TextView title=label("BLOODSKY · VoiceSearch",24);title.setTextColor(Color.WHITE);root.addView(title);
+  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(8),dp(6),dp(8),dp(6));root.setBackgroundColor(Color.rgb(20,23,30));setContentView(root);
+  heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);root.addView(heading);
+  TextView title=label("BLOODSKY · VoiceSearch",19);title.setTextColor(Color.WHITE);heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+  focus=button("⛶");focus.setContentDescription("Полноэкранный режим");heading.addView(focus,new LinearLayout.LayoutParams(dp(54),dp(40)));focus.setOnClickListener(v->setFocusMode(!focusMode));
   status=label("Подготовка русской модели…",14);root.addView(status);
+  controls=new LinearLayout(this);controls.setOrientation(1);root.addView(controls);
   LinearLayout buttons=new LinearLayout(this);add=button("+ Документы");clear=button("Очистить");
-  buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(clear,new LinearLayout.LayoutParams(0,-2,1));root.addView(buttons);
-  docs=label("Документы: 0",14);root.addView(docs);docs.setMaxLines(1);
-  Spinner modes=new Spinner(this);ArrayAdapter<String> modeAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Документы · офлайн","Автоматический · документы + Google","Google · онлайн"});modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);modes.setAdapter(modeAdapter);root.addView(modes);
-  mic=button("Начать прослушивание");mic.setEnabled(false);root.addView(mic);
-  query=new EditText(this);query.setSingleLine(false);query.setMaxLines(3);query.setHint("Произнесите или введите фразу");root.addView(query);
-  count=label("Результаты поиска",15);root.addView(count);
+  buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(clear,new LinearLayout.LayoutParams(0,-2,1));controls.addView(buttons);
+  docs=label("Документы: 0",14);controls.addView(docs);docs.setMaxLines(1);
+  Spinner modes=new Spinner(this);ArrayAdapter<String> modeAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Документы · офлайн","Автоматический · документы + Google","Google · онлайн"});modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);modes.setAdapter(modeAdapter);controls.addView(modes);
+  mic=button("Начать прослушивание");mic.setEnabled(false);controls.addView(mic);
+  query=new EditText(this);query.setSingleLine(false);query.setMaxLines(2);query.setTextSize(17);query.setPadding(dp(8),dp(6),dp(8),dp(6));query.setHint("Произнесите или введите фразу");root.addView(query);
+  count=label("Результаты поиска",13);root.addView(count);
   scroll=new ScrollView(this);results=new LinearLayout(this);results.setOrientation(1);scroll.addView(results);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   google=new android.webkit.WebView(this);google.setVisibility(View.GONE);root.addView(google,new LinearLayout.LayoutParams(-1,0,1));
   google.getSettings().setJavaScriptEnabled(true);google.getSettings().setDomStorageEnabled(true);google.getSettings().setAllowFileAccess(false);google.getSettings().setAllowContentAccess(false);google.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -62,6 +66,12 @@ public class MainActivity extends Activity implements RecognitionListener {
   io.execute(()->{List<DocumentReader.Passage> saved=load();runOnUiThread(()->{if(destroyed)return;passages=saved;add.setEnabled(true);clear.setEnabled(true);refreshDocs();scheduleSearch();});});
   StorageService.unpack(this,"model-ru","model",m->{if(destroyed){m.close();return;}model=m;loading=false;mic.setEnabled(true);status.setText("Готово · распознавание офлайн");},e->{loading=false;status.setText("Ошибка модели: "+e.getMessage());});
  }
+ void setFocusMode(boolean active){
+  focusMode=active;controls.setVisibility(active?View.GONE:View.VISIBLE);
+  focus.setText(active?"↙":"⛶");focus.setContentDescription(active?"Выход из полноэкранного режима":"Полноэкранный режим");
+  getWindow().getDecorView().setSystemUiVisibility(active?View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0);
+ }
+ @Override public void onBackPressed(){if(focusMode){setFocusMode(false);return;}super.onBackPressed();}
  void pick(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,10);}
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);if(request!=10||result!=RESULT_OK||data==null)return;
@@ -89,7 +99,16 @@ public class MainActivity extends Activity implements RecognitionListener {
   final int token=++generation;if(pending!=null)handler.removeCallbacks(pending);
   String q=query.getText().toString();List<DocumentReader.Passage> snapshot=passages; final boolean complete=finalSpeech||speech==null;
   final int searchMode=mode;
-  pending=()->searchWorker.execute(()->{List<SearchEngine.Hit> hits=searchMode==2?Collections.emptyList():SearchEngine.search(snapshot,q);runOnUiThread(()->{if(!destroyed&&token==generation)render(hits,q,complete);});});
+  pending=()->searchWorker.execute(()->{
+   if(destroyed||token!=generation)return;
+   List<SearchEngine.Hit> hits=Collections.emptyList();
+   if(searchMode!=2&&!q.trim().isEmpty()){
+    if(indexedSnapshot!=snapshot||cachedIndex==null){cachedIndex=new SearchEngine.Index(snapshot);indexedSnapshot=snapshot;}
+    hits=cachedIndex.search(q,()->destroyed||token!=generation);
+   }
+   final List<SearchEngine.Hit> found=hits;
+   runOnUiThread(()->{if(!destroyed&&token==generation)render(found,q,complete);});
+  });
   handler.postDelayed(pending,complete?(speech==null&&mode!=0?650:0):280);
  }
  CharSequence highlight(String body,String q){
@@ -141,9 +160,9 @@ public class MainActivity extends Activity implements RecognitionListener {
   for(int rank=0;rank<hits.size()&&rank<8;rank++){
    SearchEngine.Hit h=hits.get(rank);
    int index=passages.indexOf(h.p);
-   LinearLayout card=new LinearLayout(this);card.setOrientation(1);card.setPadding(dp(12),dp(10),dp(12),dp(10));card.setBackgroundColor(Color.rgb(36,41,52));
+   LinearLayout card=new LinearLayout(this);card.setOrientation(1);card.setPadding(dp(5),dp(7),dp(5),dp(7));card.setBackgroundColor(Color.rgb(36,41,52));
    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(12);results.addView(card,lp);
-   TextView meta=label((rank==0?"Лучшее совпадение · ":"")+h.p.file+" · "+h.p.location,13);meta.setTextColor(Color.rgb(135,209,255));card.addView(meta);
+   TextView meta=label((h.score>=2?"Точное совпадение · ":h.score>=1.5?"Частичное совпадение · ":"Приблизительное совпадение · ")+h.p.file+" · "+h.p.location,13);meta.setTextColor(h.score>=2?Color.rgb(102,218,165):Color.rgb(255,200,105));card.addView(meta);
    LinearLayout textFallback=new LinearLayout(this);textFallback.setOrientation(1);
    boolean hasPdf=PdfPreview.pageNumber(h.p)>0;
    if(hasPdf&&PdfPreview.source(this,h.p.file).isFile()&&pdfPreviews<2){pdfPreviews++;showPdf(card,textFallback,h.p,q,epoch);}
@@ -172,7 +191,7 @@ public class MainActivity extends Activity implements RecognitionListener {
    TextView body=label("",18);body.setTextColor(Color.BLACK);body.setTextIsSelectable(true);
    if(!p.html.isEmpty())body.setText(android.os.Build.VERSION.SDK_INT>=24?Html.fromHtml(p.html,Html.FROM_HTML_MODE_LEGACY):Html.fromHtml(p.html));
    else body.setText(p.text);
-   if(shown==0)body.setTypeface(body.getTypeface(),android.graphics.Typeface.BOLD);
+   
    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(7);container.addView(body,lp);
    chars+=body.length();shown++;
   }
@@ -219,7 +238,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   try{recognizer=new Recognizer(model,16000f);speech=new SpeechService(recognizer,16000f);if(!speech.startListening(this))throw new IOException("Микрофон недоступен");mic.setText("Остановить прослушивание");status.setText(mode==0?"● Слушаю · офлайн":"● Слушаю · онлайн-поиск разрешён");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
   catch(Exception e){stop();status.setText("Ошибка микрофона: "+e.getMessage());}
  }
- void stop(){SpeechService s=speech;speech=null;if(s!=null){s.stop();s.shutdown();}if(recognizer!=null){recognizer.close();recognizer=null;}mic.setText("Начать прослушивание");status.setText(model==null?"Модель не готова":"Прослушивание остановлено");getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
+ void stop(){if(focusMode)setFocusMode(false);SpeechService s=speech;speech=null;if(s!=null){s.stop();s.shutdown();}if(recognizer!=null){recognizer.close();recognizer=null;}mic.setText("Начать прослушивание");status.setText(model==null?"Модель не готова":"Прослушивание остановлено");getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
  @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==20&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)start();}
  void handle(String json,String key){try{String t=new JSONObject(json).optString(key).trim();if(!t.isEmpty()&&speech!=null){finalSpeech=!"partial".equals(key);if(!t.equals(query.getText().toString())){query.setText(t);query.setSelection(query.length());}else if(finalSpeech)scheduleSearch();}}catch(Exception ignored){}}
  @Override public void onPartialResult(String s){handle(s,"partial");}
