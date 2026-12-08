@@ -12,8 +12,9 @@ import java.util.zip.*;
 
 final class DocumentReader {
  static class Passage {
-  final String file, location, text;
-  Passage(String f,String l,String t){file=f;location=l;text=t;}
+  final String file, location, text, html;
+  Passage(String f,String l,String t){this(f,l,t,"");}
+  Passage(String f,String l,String t,String h){file=f;location=l;text=t;html=h==null?"":h;}
  }
  static List<Passage> read(Context c,Uri uri,String name) throws Exception {
   ArrayList<Passage> result=new ArrayList<>();
@@ -40,7 +41,7 @@ final class DocumentReader {
      ZipEntry e;
      while((e=zip.getNextEntry())!=null){
       String p=e.getName();
-      if(p.equals("word/document.xml")||p.equals("xl/sharedStrings.xml")||p.matches("xl/worksheets/sheet[0-9]+\\.xml")){
+      if(p.equals("word/document.xml")||p.equals("word/styles.xml")||p.equals("xl/styles.xml")||p.equals("xl/sharedStrings.xml")||p.matches("xl/worksheets/sheet[0-9]+\\.xml")){
        ByteArrayOutputStream out=new ByteArrayOutputStream();
        copy(zip,out,32*1024*1024);total+=out.size();
        if(total>64*1024*1024)throw new IOException("Слишком большой документ");
@@ -49,43 +50,8 @@ final class DocumentReader {
       zip.closeEntry();
      }
     }
-    if(lower.endsWith(".docx")){
-     byte[] bytes=entries.get("word/document.xml");
-     if(bytes==null)throw new IOException("Некорректный DOCX");
-     XmlPullParser x=parser(bytes);StringBuilder para=new StringBuilder();int n=0;
-     for(int k=x.getEventType();k!=XmlPullParser.END_DOCUMENT;k=x.next()){
-      if(k==XmlPullParser.START_TAG&&x.getName().equals("t"))para.append(x.nextText());
-      else if(k==XmlPullParser.START_TAG&&x.getName().equals("tab"))para.append(' ');
-      else if(k==XmlPullParser.END_TAG&&x.getName().equals("p")){
-       add(result,name,"Абзац "+(++n),para.toString());para.setLength(0);
-      }
-     }
-    } else {
-     List<String> shared=new ArrayList<>();
-     if(entries.containsKey("xl/sharedStrings.xml")){
-      XmlPullParser x=parser(entries.get("xl/sharedStrings.xml"));StringBuilder b=new StringBuilder();
-      for(int k=x.getEventType();k!=XmlPullParser.END_DOCUMENT;k=x.next()){
-       if(k==XmlPullParser.START_TAG&&x.getName().equals("t"))b.append(x.nextText());
-       else if(k==XmlPullParser.END_TAG&&x.getName().equals("si")){shared.add(b.toString());b.setLength(0);}
-      }
-     }
-     for(String p:entries.keySet()){
-      if(!p.startsWith("xl/worksheets/"))continue;
-      XmlPullParser x=parser(entries.get(p));StringBuilder row=new StringBuilder();String type="",number="",cell="";
-      for(int k=x.getEventType();k!=XmlPullParser.END_DOCUMENT;k=x.next()){
-       if(k==XmlPullParser.START_TAG){
-        String tag=x.getName();
-        if(tag.equals("row")){number=x.getAttributeValue(null,"r");row.setLength(0);}
-        if(tag.equals("c")){type=x.getAttributeValue(null,"t");cell="";}
-        if(tag.equals("v")){cell=x.nextText();if("s".equals(type)){try{cell=shared.get(Integer.parseInt(cell));}catch(Exception ignored){}}}
-        if(tag.equals("t")&&"inlineStr".equals(type))cell+=x.nextText();
-       } else if(k==XmlPullParser.END_TAG){
-        if(x.getName().equals("c")){if(row.length()>0)row.append(" | ");row.append(cell);}
-        if(x.getName().equals("row"))add(result,name,p.substring(14,p.length()-4)+" · Строка "+number,row.toString());
-       }
-      }
-     }
-    }
+    if(lower.endsWith(".docx"))OfficeMarkup.readWord(entries,name,result);
+    else OfficeMarkup.readExcel(entries,name,result);
    }else throw new IOException("Поддерживаются PDF, DOCX, XLSX, TXT и CSV");
   }
   return result;
@@ -97,6 +63,10 @@ final class DocumentReader {
  static void copy(InputStream in,OutputStream out,int max)throws IOException{
   byte[] buf=new byte[8192];int n,total=0;
   while((n=in.read(buf))!=-1){total+=n;if(total>max)throw new IOException("Слишком большой файл");out.write(buf,0,n);}
+ }
+ static void addRich(List<Passage> out,String file,String loc,String raw,String html){
+  int before=out.size();add(out,file,loc,raw);
+  for(int i=before;i<out.size();i++){Passage p=out.get(i);out.set(i,new Passage(p.file,p.location,p.text,html));}
  }
  static void add(List<Passage> out,String file,String loc,String raw){
   String t=raw.replace("\r\n","\n").replace("\r","\n").replaceAll("[\\t\\x0B\\f\\u00a0 ]+"," ").replaceAll(" *\\n *","\n").trim();

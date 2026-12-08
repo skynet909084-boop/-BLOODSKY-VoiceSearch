@@ -83,8 +83,8 @@ public class MainActivity extends Activity implements RecognitionListener {
  String name(Uri u){try(Cursor c=getContentResolver().query(u,null,null,null,null)){if(c!=null&&c.moveToFirst()){int col=c.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(col>=0)return c.getString(col);}}catch(Exception ignored){}return u.getLastPathSegment()==null?"document":u.getLastPathSegment();}
  void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);docs.setText("Документы: "+names.size()+" · "+passages.size()+" фрагментов");}
  void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();PdfPreview.clear(this);});}).show();}
- List<DocumentReader.Passage> load(){ArrayList<DocumentReader.Passage> list=new ArrayList<>();try(FileInputStream in=openFileInput("passages.json")){ByteArrayOutputStream out=new ByteArrayOutputStream();DocumentReader.copy(in,out,128*1024*1024);JSONArray a=new JSONArray(out.toString("UTF-8"));for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);list.add(new DocumentReader.Passage(p.getString(0),p.getString(1),p.getString(2)));}}catch(Exception ignored){}return list;}
- void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list)a.put(new JSONArray().put(p.file).put(p.location).put(p.text));File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
+ List<DocumentReader.Passage> load(){ArrayList<DocumentReader.Passage> list=new ArrayList<>();try(FileInputStream in=openFileInput("passages.json")){ByteArrayOutputStream out=new ByteArrayOutputStream();DocumentReader.copy(in,out,128*1024*1024);JSONArray a=new JSONArray(out.toString("UTF-8"));for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);list.add(new DocumentReader.Passage(p.getString(0),p.getString(1),p.getString(2),p.optString(3,"")));}}catch(Exception ignored){}return list;}
+ void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list)a.put(new JSONArray().put(p.file).put(p.location).put(p.text).put(p.html));File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
  void scheduleSearch(){
   final int token=++generation;if(pending!=null)handler.removeCallbacks(pending);
   String q=query.getText().toString();List<DocumentReader.Passage> snapshot=passages; final boolean complete=finalSpeech||speech==null;
@@ -149,6 +149,8 @@ public class MainActivity extends Activity implements RecognitionListener {
    if(hasPdf&&PdfPreview.source(this,h.p.file).isFile()&&pdfPreviews<2){pdfPreviews++;showPdf(card,textFallback,h.p,q,epoch);}
    else if(hasPdf&&!PdfPreview.source(this,h.p.file).isFile()){TextView note=label("Для показа оригинала PDF добавьте этот файл повторно",13);note.setTextColor(Color.rgb(255,200,105));card.addView(note);}
    card.addView(textFallback);
+   if(!h.p.html.isEmpty()){showOffice(textFallback,index,rank==0?18:8);continue;}
+   if(h.p.file.toLowerCase(Locale.ROOT).matches(".*\\.(docx|xlsx)$")){TextView note=label("Для отображения форматирования импортируйте файл повторно",13);note.setTextColor(Color.rgb(255,200,105));textFallback.addView(note);}
    TextView body=label("",19);body.setText(highlight(h.p.text,q));body.setTextColor(Color.WHITE);body.setTextIsSelectable(true);textFallback.addView(body);
    String continuation=contextAfter(index,rank==0?18:8,rank==0?3500:1100);
    if(!continuation.isEmpty()){
@@ -158,6 +160,22 @@ public class MainActivity extends Activity implements RecognitionListener {
    }
   }
   if(changed)scroll.post(()->scroll.scrollTo(0,0));
+ }
+ void showOffice(LinearLayout container,int index,int limit){
+  if(index<0||index>=passages.size())return;
+  DocumentReader.Passage first=passages.get(index);String last=null;int shown=0,chars=0;
+  container.setBackgroundColor(Color.WHITE);container.setPadding(dp(8),dp(8),dp(8),dp(8));
+  for(int i=index;i<passages.size()&&shown<limit&&chars<6500;i++){
+   DocumentReader.Passage p=passages.get(i);
+   if(!first.file.equals(p.file))break;
+   if(p.location.equals(last))continue;last=p.location;
+   TextView body=label("",18);body.setTextColor(Color.BLACK);body.setTextIsSelectable(true);
+   if(!p.html.isEmpty())body.setText(android.os.Build.VERSION.SDK_INT>=24?Html.fromHtml(p.html,Html.FROM_HTML_MODE_LEGACY):Html.fromHtml(p.html));
+   else body.setText(p.text);
+   if(shown==0)body.setTypeface(body.getTypeface(),android.graphics.Typeface.BOLD);
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(7);container.addView(body,lp);
+   chars+=body.length();shown++;
+  }
  }
  void hideGoogle(){
   if(google.getVisibility()==View.VISIBLE){google.stopLoading();google.setVisibility(View.GONE);scroll.setVisibility(View.VISIBLE);lastWebQuery="";}
