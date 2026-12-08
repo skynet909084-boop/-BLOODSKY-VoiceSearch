@@ -35,7 +35,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  List<DocumentReader.Passage> builtInBank=Collections.emptyList(); boolean bankReady=false;
  Model model; SpeechService speech; Recognizer recognizer;
  TextView status, docs, count; EditText query; LinearLayout results; Button mic,add,clear;
- boolean loading=true, importing=false; volatile boolean destroyed=false; volatile int generation=0;
+ boolean loading=true, importing=false, backupBusy=false; volatile boolean destroyed=false; volatile int generation=0;
  SearchEngine.Index cachedIndex; List<DocumentReader.Passage> indexedSnapshot; LinearLayout controls,heading; boolean focusMode=false; Button focus,menu; android.content.SharedPreferences prefs; Set<String> disabled=new HashSet<>(); List<DocumentReader.Passage> activeSnapshot,activeSource; Set<String> activeDisabled; boolean historyEnabled=true,protectSpeech=true,voiceInput=false; String renderedQuery="";
  Runnable pending; ScrollView scroll; android.webkit.WebView google; int mode=0; String lastWebQuery=""; DocumentReader.Passage displayed; boolean finalSpeech=false;
  int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -61,7 +61,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   google=new android.webkit.WebView(this);google.setVisibility(View.GONE);root.addView(google,new LinearLayout.LayoutParams(-1,0,1));
   google.getSettings().setJavaScriptEnabled(true);google.getSettings().setDomStorageEnabled(true);google.getSettings().setAllowFileAccess(false);google.getSettings().setAllowContentAccess(false);google.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
   google.setWebViewClient(new android.webkit.WebViewClient(){@Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,android.webkit.WebResourceRequest request){return !"https".equalsIgnoreCase(request.getUrl().getScheme());}@Override public void onReceivedError(android.webkit.WebView view,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error){if(request.isForMainFrame()&&google.getVisibility()==View.VISIBLE)count.setText("Google · ошибка подключения");}});
-  modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(mode==position)return;mode=position;prefs.edit().putInt("mode",mode).apply();displayed=null;lastWebQuery="";hideGoogle();if(mode!=0)status.setText("Онлайн-режим · вопрос отправляется в Google");scheduleSearch();}public void onNothingSelected(AdapterView<?> parent){}});
+  modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(backupBusy||mode==position)return;mode=position;prefs.edit().putInt("mode",mode).apply();displayed=null;lastWebQuery="";hideGoogle();if(mode!=0)status.setText("Онлайн-режим · вопрос отправляется в Google");scheduleSearch();}public void onNothingSelected(AdapterView<?> parent){}});
   add.setOnClickListener(v->pick());clear.setOnClickListener(v->manageDocuments());mic.setOnClickListener(v->{if(speech!=null)stop();else start();});
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int before,int c){scheduleSearch();}public void afterTextChanged(Editable e){}});
   add.setEnabled(false);clear.setEnabled(false);
@@ -74,7 +74,7 @@ public class MainActivity extends Activity implements RecognitionListener {
    final List<DocumentReader.Passage> ready=bank;final String failure=error;
    runOnUiThread(()->{if(destroyed)return;builtInBank=ready;passages=saved;bankReady=true;setFocusMode(prefs.getBoolean("focus_mode",false));warmIndex();add.setEnabled(true);clear.setEnabled(true);refreshDocs();scheduleSearch();if(model!=null)mic.setEnabled(true);if(failure!=null)new AlertDialog.Builder(this).setTitle("Встроенная база").setMessage(failure).setPositiveButton("OK",null).show();});
   });
-  StorageService.unpack(this,"model-ru","model",m->{if(destroyed){m.close();return;}model=m;loading=false;mic.setEnabled(bankReady);status.setText("Готово · распознавание офлайн");},e->{loading=false;status.setText("Ошибка модели: "+e.getMessage());});
+  StorageService.unpack(this,"model-ru","model",m->{if(destroyed){m.close();return;}model=m;loading=false;mic.setEnabled(bankReady&&!backupBusy);status.setText("Готово · распознавание офлайн");},e->{loading=false;status.setText("Ошибка модели: "+e.getMessage());});
  }
  List<DocumentReader.Passage> activePassages(){
   if(activeSource==passages&&activeDisabled!=null&&activeDisabled.equals(disabled)&&activeSnapshot!=null)return activeSnapshot;
@@ -88,11 +88,42 @@ public class MainActivity extends Activity implements RecognitionListener {
   searchWorker.execute(()->{if(!destroyed&&(indexedSnapshot!=snapshot||cachedIndex==null)){cachedIndex=new SearchEngine.Index(snapshot);indexedSnapshot=snapshot;}});
  }
  void openMenu(){
-  String[] items={"Управление документами","История поиска","История: "+(historyEnabled?"включена":"выключена"),"Проверить обновления","О приложении","Защита от случайной речи: "+(protectSpeech?"вкл":"выкл"),"Обновить эталон из ZIP"};
+  String[] items={"Управление документами","История поиска","История: "+(historyEnabled?"включена":"выключена"),"Проверить обновления","О приложении","Защита от случайной речи: "+(protectSpeech?"вкл":"выкл"),"Обновить эталон из ZIP","Создать резервную копию","Восстановить резервную копию"};
   new AlertDialog.Builder(this).setTitle("BLOODSKY VoiceSearch").setItems(items,(d,i)->{
    if(i==0)manageDocuments();else if(i==1)showHistory();else if(i==2){historyEnabled=!historyEnabled;prefs.edit().putBoolean("history_enabled",historyEnabled).apply();Toast.makeText(this,historyEnabled?"История включена":"История выключена",Toast.LENGTH_SHORT).show();}
-   else if(i==3)checkUpdates();else if(i==5){protectSpeech=!protectSpeech;prefs.edit().putBoolean("protect_speech",protectSpeech).apply();}else if(i==6)pickBank();else new AlertDialog.Builder(this).setTitle("Версия "+currentVersion()).setMessage("Автономный голосовой поиск Vosk. OCR Tesseract (русский + английский). Документы и история хранятся на устройстве. Google получает только запрос в онлайн-режимах.").setPositiveButton("OK",null).show();
+   else if(i==3)checkUpdates();else if(i==5){protectSpeech=!protectSpeech;prefs.edit().putBoolean("protect_speech",protectSpeech).apply();}else if(i==6)pickBank();else if(i==7)pickBackup(false);else if(i==8)pickBackup(true);else new AlertDialog.Builder(this).setTitle("Версия "+currentVersion()).setMessage("Автономный голосовой поиск Vosk. OCR Tesseract (русский + английский). Документы и история хранятся на устройстве. Google получает только запрос в онлайн-режимах.").setPositiveButton("OK",null).show();
   }).show();
+ }
+ void pickBackup(boolean restore){
+  if(importing||!bankReady)return;
+  if(restore){
+   new AlertDialog.Builder(this).setTitle("Восстановить резервную копию?").setMessage("Текущие загруженные документы, история, настройки и локальное обновление эталона будут заменены. Сначала сохраните копию текущих данных. Встроенный эталон останется в APK.").setNegativeButton("Отмена",null).setPositiveButton("Выбрать копию",(d,w)->{
+    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,13);
+   }).show();
+  }else{
+   new AlertDialog.Builder(this).setTitle("Резервная копия").setMessage("ZIP содержит личные документы и историю без шифрования. Сохраните его в безопасном месте вне приложения. Встроенную базу и модели повторно копировать не нужно.").setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+    Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/zip");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"BLOODSKY-VoiceSearch-backup.zip");startActivityForResult(i,12);
+   }).show();
+  }
+ }
+ void backupOperation(Uri uri,boolean restore){
+  if(importing||!bankReady)return;
+  if(speech!=null)stop();
+  generation++;previewEpoch++;if(pending!=null)handler.removeCallbacks(pending);
+  importing=true;backupBusy=true;add.setEnabled(false);clear.setEnabled(false);menu.setEnabled(false);query.setEnabled(false);mic.setEnabled(false);focus.setEnabled(false);
+  docs.setText(restore?"Проверка резервной копии…":"Создание резервной копии…");
+  io.execute(()->{
+   String error=null;
+   try{if(restore)BackupStore.restore(this,uri,prefs);else BackupStore.exportBackup(this,uri,BackupStore.settings(prefs));}
+   catch(Exception e){error=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
+   final String failure=error;
+   runOnUiThread(()->{
+    if(destroyed)return;
+    if(restore&&failure==null){Toast.makeText(this,"Копия восстановлена",Toast.LENGTH_LONG).show();recreate();return;}
+    importing=false;backupBusy=false;add.setEnabled(true);clear.setEnabled(true);menu.setEnabled(true);query.setEnabled(true);mic.setEnabled(model!=null);focus.setEnabled(true);refreshDocs();scheduleSearch();
+    new AlertDialog.Builder(this).setTitle(failure==null?"Копия сохранена":"Ошибка резервного копирования").setMessage(failure==null?"Сохраните ZIP вне приложения для переноса на другой телефон.":failure).setPositiveButton("OK",null).show();
+   });
+  });
  }
  void pickBank(){
   if(importing||!bankReady)return;
@@ -150,7 +181,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  }
  JSONArray readHistory(){try{return new JSONArray(prefs.getString("history","[]"));}catch(Exception e){return new JSONArray();}}
  void recordHistory(String q,String source){
-  if(!historyEnabled)return;try{
+  if(!historyEnabled||backupBusy)return;try{
    JSONArray old=readHistory();JSONObject first=old.optJSONObject(0);
    if(first!=null&&q.equals(first.optString("q"))&&source.equals(first.optString("source")))return;
    JSONArray next=new JSONArray();next.put(new JSONObject().put("q",q).put("source",source).put("time",System.currentTimeMillis()));
@@ -197,7 +228,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  @Override public void onBackPressed(){if(focusMode){setFocusMode(false);return;}super.onBackPressed();}
  void pick(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,10);}
  @Override protected void onActivityResult(int request,int result,Intent data){
-  super.onActivityResult(request,result,data);if(request==11&&result==RESULT_OK&&data!=null&&data.getData()!=null){updateBank(data.getData());return;}if(request!=10||result!=RESULT_OK||data==null)return;
+  super.onActivityResult(request,result,data);if((request==12||request==13)&&result==RESULT_OK&&data!=null&&data.getData()!=null){backupOperation(data.getData(),request==13);return;}if(request==11&&result==RESULT_OK&&data!=null&&data.getData()!=null){updateBank(data.getData());return;}if(request!=10||result!=RESULT_OK||data==null)return;
   ArrayList<Uri> uris=new ArrayList<>();if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++)uris.add(data.getClipData().getItemAt(i).getUri());}else if(data.getData()!=null)uris.add(data.getData());
   importing=true;add.setEnabled(false);clear.setEnabled(false);docs.setText("Чтение документов…");
   List<DocumentReader.Passage> old=new ArrayList<>(passages);
@@ -394,7 +425,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   container.addView(image,new LinearLayout.LayoutParams(-1,-2));
  }
  void start(){
-  if(loading||model==null||!bankReady)return;
+  if(loading||model==null||!bankReady||backupBusy)return;
   if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},20);return;}
   try{recognizer=new Recognizer(model,16000f);speech=new SpeechService(recognizer,16000f);if(!speech.startListening(this))throw new IOException("Микрофон недоступен");mic.setText("Остановить прослушивание");status.setText(mode==0?"● Слушаю · офлайн":"● Слушаю · онлайн-поиск разрешён");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
   catch(Exception e){stop();status.setText("Ошибка микрофона: "+e.getMessage());}
