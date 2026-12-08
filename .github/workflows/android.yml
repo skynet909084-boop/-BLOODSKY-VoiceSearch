@@ -39,7 +39,7 @@ jobs:
       - name: Embed and validate exam bank
         run: |
           mkdir -p app/src/main/assets
-          test -f exam-bank.zip || { echo "::error::Upload exam-bank.zip to the repository root before building 0.9.0"; exit 1; }
+          test -f exam-bank.zip || { echo "::error::Upload exam-bank.zip to the repository root before building"; exit 1; }
           python3 - <<'PY'
           import zipfile, sqlite3, tempfile, pathlib
           with zipfile.ZipFile("exam-bank.zip") as z:
@@ -57,6 +57,6 @@ jobs:
       - run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: BLOODSKY-VoiceSearch-0.9.0
+          name: BLOODSKY-VoiceSearch-1.0.0
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

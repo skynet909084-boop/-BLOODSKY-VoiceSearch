@@ -26,6 +26,7 @@ final class ExamBank {
   if(entry==null||entry.isDirectory())throw new IOException("Не найдена база electro_db.db");
   try(InputStream in=zip.getInputStream(entry);OutputStream out=new FileOutputStream(file)){DocumentReader.copy(in,out,max);}
  }
+ static File localBank(Context c){return new File(c.getFilesDir(),"exam-bank-update.zip");}
  static boolean bundled(Context c){
   try(InputStream ignored=c.getAssets().open("exam-bank.zip")){return true;}catch(IOException e){return false;}
  }
@@ -36,7 +37,8 @@ final class ExamBank {
    return read(c,Uri.fromFile(tmp));
   }finally{tmp.delete();}
  }
- static List<DocumentReader.Passage> read(Context c,Uri uri)throws Exception{
+ static List<DocumentReader.Passage> read(Context c,Uri uri)throws Exception{return read(c,uri,images(c));}
+ static List<DocumentReader.Passage> read(Context c,Uri uri,File outputImages)throws Exception{
   File apk=File.createTempFile("exam-",".apk",c.getCacheDir());
   File database=File.createTempFile("exam-",".db",c.getCacheDir());
   try{
@@ -85,9 +87,9 @@ final class ExamBank {
        if(picture.matches("[0-9]+")){
         ZipEntry entry=zip.getEntry("assets/img/"+picture+".png");
         if(entry!=null){
-         File dir=images(c);if(!dir.exists()&&!dir.mkdirs())throw new IOException("Не удалось создать папку изображений");
+         File dir=outputImages;if(!dir.exists()&&!dir.mkdirs())throw new IOException("Не удалось создать папку изображений");
          File tmp=File.createTempFile("question-",".png",dir);
-         try{extract(zip,entry,tmp,8*1024*1024);if(!tmp.renameTo(image(c,location)))throw new IOException("Не удалось сохранить рисунок");}finally{tmp.delete();}
+         try{extract(zip,entry,tmp,8*1024*1024);if(!tmp.renameTo(new File(dir,id+".png")))throw new IOException("Не удалось сохранить рисунок");}finally{tmp.delete();}
         }else html.append("<br>Изображение указано в базе, но не найдено в APK.");
        }
        out.add(new DocumentReader.Passage(actual?ACTIVE:ARCHIVE,location,searchable,html.toString()));

@@ -11,6 +11,22 @@ final class SearchEngine {
    .replaceAll("(?<![\\p{L}\\p{N}])п т э э п(?![\\p{L}\\p{N}])","птээп")
    .replaceAll("(?<![\\p{L}\\p{N}])п о т э э(?![\\p{L}\\p{N}])","потээ")
    .replaceAll("(?<![\\p{L}\\p{N}])у з о(?![\\p{L}\\p{N}])","узо");}
+ static final Set<String> STOP=new HashSet<>(Arrays.asList("в","на","и","с","по","из","для","к","от","о","об","а","или","у","при","это","что","как","какие","какой","какая","какое","каких","когда","где","которые"));
+ static final Set<String> NEG=new HashSet<>(Arrays.asList("не","нельзя","запрещается","запрещено","недопустимо","нет","без","кроме","исключением"));
+ static String stem(String w){
+  if(w.length()<5||NEG.contains(w)||w.matches("\\d+"))return w;
+  String[] endings={"иями","ями","ами","ыми","ими","ого","ему","ому","ая","яя","ое","ее","ые","ие","ый","ий","ой","ых","их","ую","юю","ам","ям","ах","ях","ов","ев","ом","ем","а","я","ы","и","у","ю","е","о"};
+  for(String end:endings)if(w.endsWith(end)&&w.length()-end.length()>=4)return w.substring(0,w.length()-end.length());
+  return w;
+ }
+ static Set<String> special(String[] tokens,boolean number){
+  Set<String> out=new HashSet<>();for(String w:tokens)if(number?w.matches("\\d+"):NEG.contains(w))out.add(w);return out;
+ }
+ static boolean incompatible(String[] query,String[] text){
+  Set<String> qn=special(query,true),tn=special(text,true);
+  if(!qn.isEmpty()&&!tn.containsAll(qn))return true;
+  return !special(query,false).equals(special(text,false));
+ }
  static class Hit {
   final DocumentReader.Passage p; final double score;
   Hit(DocumentReader.Passage p,double score){this.p=p;this.score=score;}
@@ -27,6 +43,8 @@ final class SearchEngine {
   final Entry[] entries;
   final Map<String,List<Integer>> postings=new HashMap<>();
   final Map<String,List<String>> prefixes=new HashMap<>();
+  final Map<String,List<String>> stems=new HashMap<>();
+  final Map<Integer,List<String>> lengths=new HashMap<>();
   Index(List<DocumentReader.Passage> passages){
    entries=new Entry[passages.size()];
    for(int i=0;i<entries.length;i++){
@@ -36,6 +54,8 @@ final class SearchEngine {
      List<Integer> ids=postings.get(w);
      if(ids==null){ids=new ArrayList<>();postings.put(w,ids);
       if(w.length()>=3)prefixes.computeIfAbsent(w.substring(0,3),k->new ArrayList<>()).add(w);
+      if(w.length()>=5)stems.computeIfAbsent(stem(w),k->new ArrayList<>()).add(w);
+      lengths.computeIfAbsent(w.length(),k->new ArrayList<>()).add(w);
      }
      ids.add(i);
     }
@@ -58,8 +78,11 @@ final class SearchEngine {
     }
     // Preserve one-character typing/recognition errors even near the start of a word.
     if(word.length()>=5){
-     for(String w:postings.keySet()){
-      if(Math.abs(w.length()-word.length())<=1&&!m.containsKey(w)&&distanceOne(w,word))m.put(w,.65);
+     List<String> related=stems.get(stem(word));if(related!=null)for(String w:related)m.putIfAbsent(w,.85);
+     for(int len=word.length()-1;len<=word.length()+1;len++){
+      if(cancelled.cancelled())return Collections.emptyList();
+      List<String> group=lengths.get(len);if(group==null)continue;
+      for(String w:group)if(!m.containsKey(w)&&distanceOne(w,word))m.put(w,.65);
      }
     }
     for(String w:m.keySet())for(int id:postings.get(w))candidates.set(id);
@@ -73,15 +96,18 @@ final class SearchEngine {
     if(pos>=0){
      boolean exact=false;int at=pos;
      while(at>=0){int end=at+q.length();if((at==0||t.charAt(at-1)==' ')&&(end==t.length()||t.charAt(end)==' ')){exact=true;break;}at=t.indexOf(q,at+1);}
-     score=exact?2.0:1.5;
+     score=t.equals(q)?2.2:exact?2.0:1.5;
+     if(ExamBank.isBank(e.p.file)&&!t.equals(q)&&incompatible(words,e.tokens))score=Math.min(score,.59);
     }else if(candidates.get(i)){
-     double sum=0;
+     double sum=0,total=0;
      for(String w:words){
+      double weight=STOP.contains(w)?.25:1.0;List<Integer> ids=postings.get(w);if(ids!=null&&!STOP.contains(w))weight+=Math.min(2.0,Math.log((entries.length+1.0)/(ids.size()+1.0))*.35);
       Map<String,Double> m=matches.get(w);double best=0;
       for(String token:e.tokens){Double val=m.get(token);if(val!=null)best=Math.max(best,val);if(best==1)break;}
-      sum+=best;
+      sum+=best*weight;total+=weight;
      }
-     score=sum/words.length;
+     score=total==0?0:sum/total;
+     if(ExamBank.isBank(e.p.file)&&incompatible(words,e.tokens))score=Math.min(score,.59);
     }
     if(score>=.60)hits.add(new Ranked(e,score));
    }

@@ -36,13 +36,13 @@ public class MainActivity extends Activity implements RecognitionListener {
  Model model; SpeechService speech; Recognizer recognizer;
  TextView status, docs, count; EditText query; LinearLayout results; Button mic,add,clear;
  boolean loading=true, importing=false; volatile boolean destroyed=false; volatile int generation=0;
- SearchEngine.Index cachedIndex; List<DocumentReader.Passage> indexedSnapshot; LinearLayout controls,heading; boolean focusMode=false; Button focus,menu; android.content.SharedPreferences prefs; Set<String> disabled=new HashSet<>(); List<DocumentReader.Passage> activeSnapshot,activeSource; Set<String> activeDisabled; boolean historyEnabled=true;
+ SearchEngine.Index cachedIndex; List<DocumentReader.Passage> indexedSnapshot; LinearLayout controls,heading; boolean focusMode=false; Button focus,menu; android.content.SharedPreferences prefs; Set<String> disabled=new HashSet<>(); List<DocumentReader.Passage> activeSnapshot,activeSource; Set<String> activeDisabled; boolean historyEnabled=true,protectSpeech=true,voiceInput=false; String renderedQuery="";
  Runnable pending; ScrollView scroll; android.webkit.WebView google; int mode=0; String lastWebQuery=""; DocumentReader.Passage displayed; boolean finalSpeech=false;
  int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);return v;}
  Button button(String t){Button b=new Button(this);b.setText(t);b.setAllCaps(false);b.setMinHeight(dp(38));b.setMinimumHeight(dp(38));return b;}
  @Override public void onCreate(Bundle b){
-  super.onCreate(b);PDFBoxResourceLoader.init(getApplicationContext());prefs=getSharedPreferences("voice_settings",MODE_PRIVATE);disabled=new HashSet<>(prefs.getStringSet("disabled",Collections.emptySet()));historyEnabled=prefs.getBoolean("history_enabled",true);
+  super.onCreate(b);PDFBoxResourceLoader.init(getApplicationContext());prefs=getSharedPreferences("voice_settings",MODE_PRIVATE);disabled=new HashSet<>(prefs.getStringSet("disabled",Collections.emptySet()));historyEnabled=prefs.getBoolean("history_enabled",true);protectSpeech=prefs.getBoolean("protect_speech",true);mode=Math.max(0,Math.min(2,prefs.getInt("mode",0)));
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(8),dp(6),dp(8),dp(6));root.setBackgroundColor(Color.rgb(20,23,30));setContentView(root);
   heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);root.addView(heading);
   TextView title=label("BLOODSKY · VoiceSearch",19);title.setTextColor(Color.WHITE);heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
@@ -53,7 +53,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   LinearLayout buttons=new LinearLayout(this);add=button("+ Документы");clear=button("Файлы");
   buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(clear,new LinearLayout.LayoutParams(0,-2,1));controls.addView(buttons);
   docs=label("Документы: 0",14);controls.addView(docs);docs.setMaxLines(1);docs.setOnClickListener(v->manageDocuments());
-  Spinner modes=new Spinner(this);ArrayAdapter<String> modeAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Документы · офлайн","Автоматический · документы + Google","Google · онлайн"});modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);modes.setAdapter(modeAdapter);controls.addView(modes);
+  Spinner modes=new Spinner(this);ArrayAdapter<String> modeAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Документы · офлайн","Автоматический · документы + Google","Google · онлайн"});modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);modes.setAdapter(modeAdapter);controls.addView(modes);modes.setSelection(mode);
   mic=button("Начать прослушивание");mic.setEnabled(false);controls.addView(mic);
   query=new EditText(this);query.setSingleLine(false);query.setMaxLines(2);query.setTextSize(17);query.setPadding(dp(8),dp(6),dp(8),dp(6));query.setHint("Произнесите или введите фразу");root.addView(query);
   count=label("Результаты поиска",13);root.addView(count);
@@ -61,18 +61,18 @@ public class MainActivity extends Activity implements RecognitionListener {
   google=new android.webkit.WebView(this);google.setVisibility(View.GONE);root.addView(google,new LinearLayout.LayoutParams(-1,0,1));
   google.getSettings().setJavaScriptEnabled(true);google.getSettings().setDomStorageEnabled(true);google.getSettings().setAllowFileAccess(false);google.getSettings().setAllowContentAccess(false);google.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
   google.setWebViewClient(new android.webkit.WebViewClient(){@Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,android.webkit.WebResourceRequest request){return !"https".equalsIgnoreCase(request.getUrl().getScheme());}@Override public void onReceivedError(android.webkit.WebView view,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error){if(request.isForMainFrame()&&google.getVisibility()==View.VISIBLE)count.setText("Google · ошибка подключения");}});
-  modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(mode==position)return;mode=position;displayed=null;lastWebQuery="";hideGoogle();if(mode!=0)status.setText("Онлайн-режим · вопрос отправляется в Google");scheduleSearch();}public void onNothingSelected(AdapterView<?> parent){}});
+  modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(mode==position)return;mode=position;prefs.edit().putInt("mode",mode).apply();displayed=null;lastWebQuery="";hideGoogle();if(mode!=0)status.setText("Онлайн-режим · вопрос отправляется в Google");scheduleSearch();}public void onNothingSelected(AdapterView<?> parent){}});
   add.setOnClickListener(v->pick());clear.setOnClickListener(v->manageDocuments());mic.setOnClickListener(v->{if(speech!=null)stop();else start();});
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int before,int c){scheduleSearch();}public void afterTextChanged(Editable e){}});
   add.setEnabled(false);clear.setEnabled(false);
   io.execute(()->{
    List<DocumentReader.Passage> saved=load();List<DocumentReader.Passage> bank=Collections.emptyList();String error=null;
    if(ExamBank.bundled(this)){
-    try{bank=ExamBank.readBundled(this);saved.removeIf(p->ExamBank.isBank(p.file));saved.addAll(bank);}
+    try{if(ExamBank.localBank(this).isFile()){try{bank=ExamBank.read(this,Uri.fromFile(ExamBank.localBank(this)));}catch(Exception bad){bank=ExamBank.readBundled(this);error="Локальное обновление не читается. Загружена встроенная база.";}}else bank=ExamBank.readBundled(this);saved.removeIf(p->ExamBank.isBank(p.file));saved.addAll(bank);}
     catch(Exception e){error="Не удалось загрузить встроенную базу: "+e.getMessage();}
    }
    final List<DocumentReader.Passage> ready=bank;final String failure=error;
-   runOnUiThread(()->{if(destroyed)return;builtInBank=ready;passages=saved;bankReady=true;add.setEnabled(true);clear.setEnabled(true);refreshDocs();scheduleSearch();if(model!=null)mic.setEnabled(true);if(failure!=null)new AlertDialog.Builder(this).setTitle("Встроенная база").setMessage(failure).setPositiveButton("OK",null).show();});
+   runOnUiThread(()->{if(destroyed)return;builtInBank=ready;passages=saved;bankReady=true;setFocusMode(prefs.getBoolean("focus_mode",false));warmIndex();add.setEnabled(true);clear.setEnabled(true);refreshDocs();scheduleSearch();if(model!=null)mic.setEnabled(true);if(failure!=null)new AlertDialog.Builder(this).setTitle("Встроенная база").setMessage(failure).setPositiveButton("OK",null).show();});
   });
   StorageService.unpack(this,"model-ru","model",m->{if(destroyed){m.close();return;}model=m;loading=false;mic.setEnabled(bankReady);status.setText("Готово · распознавание офлайн");},e->{loading=false;status.setText("Ошибка модели: "+e.getMessage());});
  }
@@ -83,12 +83,49 @@ public class MainActivity extends Activity implements RecognitionListener {
   else{activeSnapshot=new ArrayList<>();for(DocumentReader.Passage p:passages)if(!disabled.contains(p.file))activeSnapshot.add(p);}
   return activeSnapshot;
  }
+ void warmIndex(){
+  final List<DocumentReader.Passage> snapshot=activePassages();
+  searchWorker.execute(()->{if(!destroyed&&(indexedSnapshot!=snapshot||cachedIndex==null)){cachedIndex=new SearchEngine.Index(snapshot);indexedSnapshot=snapshot;}});
+ }
  void openMenu(){
-  String[] items={"Управление документами","История поиска","История: "+(historyEnabled?"включена":"выключена"),"Проверить обновления","О приложении"};
+  String[] items={"Управление документами","История поиска","История: "+(historyEnabled?"включена":"выключена"),"Проверить обновления","О приложении","Защита от случайной речи: "+(protectSpeech?"вкл":"выкл"),"Обновить эталон из ZIP"};
   new AlertDialog.Builder(this).setTitle("BLOODSKY VoiceSearch").setItems(items,(d,i)->{
    if(i==0)manageDocuments();else if(i==1)showHistory();else if(i==2){historyEnabled=!historyEnabled;prefs.edit().putBoolean("history_enabled",historyEnabled).apply();Toast.makeText(this,historyEnabled?"История включена":"История выключена",Toast.LENGTH_SHORT).show();}
-   else if(i==3)checkUpdates();else new AlertDialog.Builder(this).setTitle("Версия "+currentVersion()).setMessage("Автономный голосовой поиск Vosk. OCR Tesseract (русский + английский). Документы и история хранятся на устройстве. Google получает только запрос в онлайн-режимах.").setPositiveButton("OK",null).show();
+   else if(i==3)checkUpdates();else if(i==5){protectSpeech=!protectSpeech;prefs.edit().putBoolean("protect_speech",protectSpeech).apply();}else if(i==6)pickBank();else new AlertDialog.Builder(this).setTitle("Версия "+currentVersion()).setMessage("Автономный голосовой поиск Vosk. OCR Tesseract (русский + английский). Документы и история хранятся на устройстве. Google получает только запрос в онлайн-режимах.").setPositiveButton("OK",null).show();
   }).show();
+ }
+ void pickBank(){
+  if(importing||!bankReady)return;
+  new AlertDialog.Builder(this).setTitle("Обновить эталонную базу").setMessage("Выберите совместимый ZIP с assets/electro_db.db. Проверяется структура, но не актуальность нормативов. Встроенная база останется в APK.").setPositiveButton("Выбрать",(d,w)->{
+   Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.setType("*/*");intent.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(intent,11);
+  }).setNegativeButton("Отмена",null).show();
+ }
+ void deleteTree(File dir){File[] files=dir.listFiles();if(files!=null)for(File file:files)deleteTree(file);dir.delete();}
+ void updateBank(Uri uri){
+  if(importing||!bankReady)return;
+  importing=true;add.setEnabled(false);clear.setEnabled(false);docs.setText("Проверка эталонной базы…");
+  io.execute(()->{
+   File staged=null,stageImages=new File(getFilesDir(),"exam-images-new"),oldImages=new File(getFilesDir(),"exam-images-old"),images=ExamBank.images(this);
+   boolean moved=false,installed=false;
+   try{
+    staged=File.createTempFile("exam-update-",".zip",getFilesDir());OcrReader.copyUri(this,uri,staged);
+    deleteTree(stageImages);if(!stageImages.mkdirs())throw new IOException("Папка изображений недоступна");
+    List<DocumentReader.Passage> next=ExamBank.read(this,Uri.fromFile(staged),stageImages);
+    if(next.size()<100)throw new IOException("Слишком мало вопросов для эталонной базы");
+    deleteTree(oldImages);
+    if(images.exists()){if(!images.renameTo(oldImages))throw new IOException("Не удалось сохранить прежние изображения");moved=true;}
+    if(!stageImages.renameTo(images))throw new IOException("Не удалось установить изображения");
+    installed=true;
+    if(!staged.renameTo(ExamBank.localBank(this)))throw new IOException("Не удалось сохранить обновление");
+    deleteTree(oldImages);
+    runOnUiThread(()->{
+     if(destroyed)return;ArrayList<DocumentReader.Passage> all=new ArrayList<>(passages);all.removeIf(p->ExamBank.isBank(p.file));all.addAll(next);builtInBank=next;passages=all;importing=false;add.setEnabled(true);clear.setEnabled(true);refreshDocs();displayed=null;warmIndex();scheduleSearch();Toast.makeText(this,"База обновлена: "+next.size()+" вопросов",Toast.LENGTH_LONG).show();
+    });
+   }catch(Exception ex){
+    if(installed)deleteTree(images);if(moved)oldImages.renameTo(images);
+    runOnUiThread(()->{if(destroyed)return;importing=false;add.setEnabled(true);clear.setEnabled(true);refreshDocs();new AlertDialog.Builder(this).setTitle("База не обновлена").setMessage(ex.getMessage()).setPositiveButton("OK",null).show();});
+   }finally{if(staged!=null)staged.delete();deleteTree(stageImages);}
+  });
  }
  void manageDocuments(){
   if(importing){Toast.makeText(this,"Идёт импорт",Toast.LENGTH_SHORT).show();return;}
@@ -127,7 +164,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   new AlertDialog.Builder(this).setTitle("История · "+questions.size()).setItems(labels.toArray(new String[0]),(d,i)->{finalSpeech=true;query.setText(questions.get(i));query.setSelection(query.length());scheduleSearch();})
    .setNegativeButton("Закрыть",null).setNeutralButton("Очистить",(d,w)->prefs.edit().remove("history").apply()).show();
  }
- String currentVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "0.9.0";}}
+ String currentVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "1.0.0";}}
  void checkUpdates(){
   Toast.makeText(this,"Проверка GitHub…",Toast.LENGTH_SHORT).show();
   io.execute(()->{
@@ -153,14 +190,14 @@ public class MainActivity extends Activity implements RecognitionListener {
   }catch(Exception ignored){}});
  }
  void setFocusMode(boolean active){
-  focusMode=active;controls.setVisibility(active?View.GONE:View.VISIBLE);
+  focusMode=active;prefs.edit().putBoolean("focus_mode",active).apply();controls.setVisibility(active?View.GONE:View.VISIBLE);
   focus.setText(active?"↙":"⛶");focus.setContentDescription(active?"Выход из полноэкранного режима":"Полноэкранный режим");
   getWindow().getDecorView().setSystemUiVisibility(active?View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0);
  }
  @Override public void onBackPressed(){if(focusMode){setFocusMode(false);return;}super.onBackPressed();}
  void pick(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,10);}
  @Override protected void onActivityResult(int request,int result,Intent data){
-  super.onActivityResult(request,result,data);if(request!=10||result!=RESULT_OK||data==null)return;
+  super.onActivityResult(request,result,data);if(request==11&&result==RESULT_OK&&data!=null&&data.getData()!=null){updateBank(data.getData());return;}if(request!=10||result!=RESULT_OK||data==null)return;
   ArrayList<Uri> uris=new ArrayList<>();if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++)uris.add(data.getClipData().getItemAt(i).getUri());}else if(data.getData()!=null)uris.add(data.getData());
   importing=true;add.setEnabled(false);clear.setEnabled(false);docs.setText("Чтение документов…");
   List<DocumentReader.Passage> old=new ArrayList<>(passages);
@@ -185,7 +222,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list){if(!builtInBank.isEmpty()&&ExamBank.isBank(p.file))continue;a.put(new JSONArray().put(p.file).put(p.location).put(p.text).put(p.html));}File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
  void scheduleSearch(){
   final int token=++generation;if(pending!=null)handler.removeCallbacks(pending);
-  String q=query.getText().toString();List<DocumentReader.Passage> snapshot=activePassages(); final boolean complete=finalSpeech||speech==null;
+  String q=query.getText().toString();List<DocumentReader.Passage> snapshot=activePassages(); final boolean complete=finalSpeech||speech==null; final boolean fromVoice=voiceInput;
   final int searchMode=mode;
   pending=()->searchWorker.execute(()->{
    if(destroyed||token!=generation)return;
@@ -200,7 +237,7 @@ public class MainActivity extends Activity implements RecognitionListener {
     }
    }
    final List<SearchEngine.Hit> found=hits;
-   runOnUiThread(()->{if(!destroyed&&token==generation)render(found,q,complete);});
+   runOnUiThread(()->{if(!destroyed&&token==generation)render(found,q,complete,fromVoice);});
   });
   handler.postDelayed(pending,complete?(speech==null&&mode!=0?650:0):280);
  }
@@ -236,7 +273,9 @@ public class MainActivity extends Activity implements RecognitionListener {
   }
   return out.toString();
  }
- void render(List<SearchEngine.Hit> hits,String q,boolean complete){
+ void render(List<SearchEngine.Hit> hits,String q,boolean complete,boolean fromVoice){
+  if(protectSpeech&&fromVoice&&displayed!=null&&!q.trim().isEmpty()&&mode!=2&&(hits.isEmpty()||hits.get(0).score<.78)&&SearchEngine.norm(q).split(" ").length<5){count.setText("Сохранён предыдущий результат · новая короткая фраза не распознана как вопрос");return;}
+  if(protectSpeech&&fromVoice&&displayed!=null&&!complete&&(hits.isEmpty()||hits.get(0).score<1.5))return;
   if(complete&&!q.trim().isEmpty())recordHistory(q,mode==2||(mode==1&&(hits.isEmpty()||hits.get(0).score<1.5))?"Google":hits.isEmpty()?"Нет совпадений":hits.get(0).p.file+" · "+hits.get(0).p.location);
   if(q.trim().isEmpty()){hideGoogle();}
   else if(mode==2||(mode==1&&(hits.isEmpty()||hits.get(0).score<1.5))){if(complete)showGoogle(q);return;}
@@ -248,8 +287,9 @@ public class MainActivity extends Activity implements RecognitionListener {
   boolean changed=hits.isEmpty()||displayed!=hits.get(0).p;
   displayed=hits.isEmpty()?null:hits.get(0).p;
   final int epoch=++previewEpoch;
-  results.removeAllViews();
+  renderedQuery=q;results.removeAllViews();
   count.setText(q.trim().isEmpty()?"Результаты поиска":hits.isEmpty()?"Совпадений нет":"Найдено: "+hits.size()+" · вопрос и продолжение");
+  if(hasConflictingBankAnswers(hits)){TextView warning=label("Внимание: одинаковый вопрос имеет разные отмеченные ответы в эталонной базе. Сравните источники и нормы.",15);warning.setTextColor(Color.rgb(255,200,105));results.addView(warning);}
   int pdfPreviews=0;
   for(int rank=0;rank<hits.size()&&rank<8;rank++){
    SearchEngine.Hit h=hits.get(rank);
@@ -259,7 +299,7 @@ public class MainActivity extends Activity implements RecognitionListener {
    TextView meta=label((h.score>=2?"Точное совпадение · ":h.score>=1.5?"Частичное совпадение · ":"Приблизительное совпадение · ")+h.p.file+" · "+h.p.location,13);meta.setTextColor(h.score>=2?Color.rgb(102,218,165):Color.rgb(255,200,105));card.addView(meta);
    LinearLayout textFallback=new LinearLayout(this);textFallback.setOrientation(1);
    boolean hasPdf=PdfPreview.pageNumber(h.p)>0;
-   if(hasPdf&&PdfPreview.source(this,h.p.file).isFile()&&pdfPreviews<2){pdfPreviews++;showPdf(card,textFallback,h.p,q,epoch);}
+   if(hasPdf&&PdfPreview.source(this,h.p.file).isFile()&&pdfPreviews<1){pdfPreviews++;showPdf(card,textFallback,h.p,q,epoch);}
    else if(hasPdf&&!PdfPreview.source(this,h.p.file).isFile()){TextView note=label("Для показа оригинала PDF добавьте этот файл повторно",13);note.setTextColor(Color.rgb(255,200,105));card.addView(note);}
    card.addView(textFallback);
    if(ExamBank.isBank(h.p.file)){showExam(textFallback,h.p);continue;}
@@ -275,6 +315,22 @@ public class MainActivity extends Activity implements RecognitionListener {
    }
   }
   if(changed)scroll.post(()->scroll.scrollTo(0,0));
+ }
+ Set<String> markedAnswers(DocumentReader.Passage p){
+  Set<String> out=new HashSet<>();
+  Matcher matcher=Pattern.compile("<font color=\"#14652A\"><b>✓ (.*?)</b></font>",Pattern.DOTALL).matcher(p.html);
+  while(matcher.find()){String s=matcher.group(1).replaceFirst("^\\s*\\d+\\.\\s*","");String plain=Html.fromHtml(s).toString();out.add(SearchEngine.norm(plain));}
+  return out;
+ }
+ boolean hasConflictingBankAnswers(List<SearchEngine.Hit> hits){
+  if(hits.isEmpty())return false;
+  String target=SearchEngine.norm(hits.get(0).p.text);Set<String> first=null;
+  for(SearchEngine.Hit h:hits){
+   if(!ExamBank.isBank(h.p.file)||!target.equals(SearchEngine.norm(h.p.text)))continue;
+   Set<String> answer=markedAnswers(h.p);if(answer.isEmpty())continue;
+   if(first==null)first=answer;else if(!first.equals(answer))return true;
+  }
+  return false;
  }
  void showExam(LinearLayout container,DocumentReader.Passage p){
   container.setBackgroundColor(Color.WHITE);container.setPadding(dp(9),dp(10),dp(9),dp(10));
@@ -338,19 +394,20 @@ public class MainActivity extends Activity implements RecognitionListener {
   container.addView(image,new LinearLayout.LayoutParams(-1,-2));
  }
  void start(){
-  if(loading||model==null)return;
+  if(loading||model==null||!bankReady)return;
   if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},20);return;}
   try{recognizer=new Recognizer(model,16000f);speech=new SpeechService(recognizer,16000f);if(!speech.startListening(this))throw new IOException("Микрофон недоступен");mic.setText("Остановить прослушивание");status.setText(mode==0?"● Слушаю · офлайн":"● Слушаю · онлайн-поиск разрешён");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
   catch(Exception e){stop();status.setText("Ошибка микрофона: "+e.getMessage());}
  }
- void stop(){if(focusMode)setFocusMode(false);SpeechService s=speech;speech=null;if(s!=null){s.stop();s.shutdown();}if(recognizer!=null){recognizer.close();recognizer=null;}mic.setText("Начать прослушивание");status.setText(model==null?"Модель не готова":"Прослушивание остановлено");getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
+ void stop(){++generation;if(pending!=null)handler.removeCallbacks(pending);SpeechService s=speech;speech=null;if(s!=null){s.stop();s.shutdown();}if(recognizer!=null){recognizer.close();recognizer=null;}mic.setText("Начать прослушивание");status.setText(model==null?"Модель не готова":"Прослушивание остановлено");getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
  @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==20&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)start();}
- void handle(String json,String key){try{String t=new JSONObject(json).optString(key).trim();if(!t.isEmpty()&&speech!=null){finalSpeech=!"partial".equals(key);if(!t.equals(query.getText().toString())){query.setText(t);query.setSelection(query.length());}else if(finalSpeech)scheduleSearch();}}catch(Exception ignored){}}
+ void handle(String json,String key){try{String t=new JSONObject(json).optString(key).trim();if(!t.isEmpty()&&speech!=null){finalSpeech=!"partial".equals(key);voiceInput=true;try{if(!t.equals(query.getText().toString())){query.setText(t);query.setSelection(query.length());}else if(finalSpeech)scheduleSearch();}finally{voiceInput=false;}}}catch(Exception ignored){}}
  @Override public void onPartialResult(String s){handle(s,"partial");}
  @Override public void onResult(String s){handle(s,"text");}
  @Override public void onFinalResult(String s){handle(s,"text");}
  @Override public void onError(Exception e){stop();status.setText("Ошибка: "+e.getMessage());}
  @Override public void onTimeout(){stop();}
  @Override protected void onStop(){super.onStop();if(speech!=null)stop();}
+ @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);if(focusMode)setFocusMode(true);}
  @Override protected void onDestroy(){destroyed=true;previewEpoch++;if(google!=null){google.stopLoading();google.destroy();}previewWorker.shutdownNow();if(speech!=null)stop();if(model!=null)model.close();handler.removeCallbacksAndMessages(null);io.shutdown();searchWorker.shutdownNow();super.onDestroy();}
 }
