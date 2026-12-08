@@ -118,7 +118,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   new AlertDialog.Builder(this).setTitle("История · "+questions.size()).setItems(labels.toArray(new String[0]),(d,i)->{finalSpeech=true;query.setText(questions.get(i));query.setSelection(query.length());scheduleSearch();})
    .setNegativeButton("Закрыть",null).setNeutralButton("Очистить",(d,w)->prefs.edit().remove("history").apply()).show();
  }
- String currentVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "0.7.0";}}
+ String currentVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "0.8.0";}}
  void checkUpdates(){
   Toast.makeText(this,"Проверка GitHub…",Toast.LENGTH_SHORT).show();
   io.execute(()->{
@@ -162,7 +162,7 @@ public class MainActivity extends Activity implements RecognitionListener {
     if(imported.isEmpty())throw new IOException("Текст не распознан");
     if(PdfPreview.isPdf(name))PdfPreview.store(this,u,name);
     if(OcrReader.isImage(name))OcrReader.storeImage(this,u,name);
-    all.removeIf(p->p.file.equals(name));all.addAll(imported);
+    if(name.toLowerCase(Locale.ROOT).endsWith(".apk"))all.removeIf(p->ExamBank.isBank(p.file));else all.removeIf(p->p.file.equals(name));all.addAll(imported);
    }catch(Exception e){errors.append(name).append(": ").append(e.getMessage()).append('\n');}}
    try{save(all);}catch(Exception e){errors.append("Сохранение: ").append(e.getMessage());}
    runOnUiThread(()->{if(destroyed)return;passages=all;importing=false;add.setEnabled(true);clear.setEnabled(true);refreshDocs();scheduleSearch();if(errors.length()>0)new AlertDialog.Builder(this).setTitle("Импорт").setMessage(errors.toString()).setPositiveButton("OK",null).show();});
@@ -170,7 +170,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  }
  String name(Uri u){try(Cursor c=getContentResolver().query(u,null,null,null,null)){if(c!=null&&c.moveToFirst()){int col=c.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(col>=0)return c.getString(col);}}catch(Exception ignored){}return u.getLastPathSegment()==null?"document":u.getLastPathSegment();}
  void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);int enabled=0;for(String n:names)if(!disabled.contains(n))enabled++;docs.setText("Документы: "+enabled+"/"+names.size()+" · "+passages.size()+" фрагментов");}
- void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();disabled.clear();prefs.edit().putStringSet("disabled",new HashSet<>(disabled)).apply();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();PdfPreview.clear(this);OcrReader.clearImages(this);});}).show();}
+ void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();disabled.clear();prefs.edit().putStringSet("disabled",new HashSet<>(disabled)).apply();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();PdfPreview.clear(this);OcrReader.clearImages(this);ExamBank.clear(this);});}).show();}
  List<DocumentReader.Passage> load(){ArrayList<DocumentReader.Passage> list=new ArrayList<>();try(FileInputStream in=openFileInput("passages.json")){ByteArrayOutputStream out=new ByteArrayOutputStream();DocumentReader.copy(in,out,128*1024*1024);JSONArray a=new JSONArray(out.toString("UTF-8"));for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);list.add(new DocumentReader.Passage(p.getString(0),p.getString(1),p.getString(2),p.optString(3,"")));}}catch(Exception ignored){}return list;}
  void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list)a.put(new JSONArray().put(p.file).put(p.location).put(p.text).put(p.html));File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
  void scheduleSearch(){
@@ -252,6 +252,7 @@ public class MainActivity extends Activity implements RecognitionListener {
    if(hasPdf&&PdfPreview.source(this,h.p.file).isFile()&&pdfPreviews<2){pdfPreviews++;showPdf(card,textFallback,h.p,q,epoch);}
    else if(hasPdf&&!PdfPreview.source(this,h.p.file).isFile()){TextView note=label("Для показа оригинала PDF добавьте этот файл повторно",13);note.setTextColor(Color.rgb(255,200,105));card.addView(note);}
    card.addView(textFallback);
+   if(ExamBank.isBank(h.p.file)){showExam(textFallback,h.p);continue;}
    if(OcrReader.isImage(h.p.file)&&OcrReader.imageFile(this,h.p.file).isFile()){showImage(card,textFallback,h.p,epoch);}
    if(!h.p.html.isEmpty()){showOffice(textFallback,index,rank==0?18:8);continue;}
    if(h.p.file.toLowerCase(Locale.ROOT).matches(".*\\.(docx|xlsx)$")){TextView note=label("Для отображения форматирования импортируйте файл повторно",13);note.setTextColor(Color.rgb(255,200,105));textFallback.addView(note);}
@@ -264,6 +265,15 @@ public class MainActivity extends Activity implements RecognitionListener {
    }
   }
   if(changed)scroll.post(()->scroll.scrollTo(0,0));
+ }
+ void showExam(LinearLayout container,DocumentReader.Passage p){
+  container.setBackgroundColor(Color.WHITE);container.setPadding(dp(9),dp(10),dp(9),dp(10));
+  TextView body=label("",18);body.setTextColor(Color.BLACK);body.setTextIsSelectable(true);
+  body.setText(android.os.Build.VERSION.SDK_INT>=24?Html.fromHtml(p.html,Html.FROM_HTML_MODE_LEGACY):Html.fromHtml(p.html));container.addView(body);
+  File picture=ExamBank.image(this,p.location);
+  if(picture!=null&&picture.isFile()){
+   try{android.graphics.Bitmap bitmap=OcrReader.decode(picture,1600);addPdfImage(container,bitmap);}catch(Exception ignored){}
+  }
  }
  void showOffice(LinearLayout container,int index,int limit){
   if(index<0||index>=passages.size())return;

@@ -85,7 +85,7 @@ final class SearchEngine {
     }
     if(score>=.60)hits.add(new Ranked(e,score));
    }
-   hits.sort((a,b)->{int cmp=Double.compare(b.score,a.score);return cmp!=0?cmp:Integer.compare(a.e.order,b.e.order);});
+   hits.sort((a,b)->{int cmp=Double.compare(b.score,a.score);if(cmp!=0)return cmp;int source=Integer.compare(ExamBank.priority(a.e.p.file),ExamBank.priority(b.e.p.file));return source!=0?source:Integer.compare(a.e.order,b.e.order);});
    ArrayList<Hit> out=new ArrayList<>();for(int i=0;i<Math.min(30,hits.size());i++){Ranked r=hits.get(i);out.add(new Hit(r.e.p,r.score));}
    return out;
   }

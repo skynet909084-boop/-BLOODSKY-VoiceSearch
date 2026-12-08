@@ -19,6 +19,7 @@ final class DocumentReader {
  static List<Passage> read(Context c,Uri uri,String name) throws Exception {
   ArrayList<Passage> result=new ArrayList<>();
   String lower=name.toLowerCase(Locale.ROOT);
+  if(lower.endsWith(".apk"))return ExamBank.read(c,uri);
   if(OcrReader.isImage(name)){add(result,name,"Изображение",OcrReader.readImage(c,uri));return result;}
   try(InputStream in=c.getContentResolver().openInputStream(uri)){
    if(in==null) throw new IOException("Файл недоступен");
@@ -55,7 +56,7 @@ final class DocumentReader {
     }
     if(lower.endsWith(".docx"))OfficeMarkup.readWord(entries,name,result);
     else OfficeMarkup.readExcel(entries,name,result);
-   }else throw new IOException("Поддерживаются PDF, DOCX, XLSX, TXT, CSV, JPG, PNG и WEBP");
+   }else throw new IOException("Поддерживаются PDF, DOCX, XLSX, TXT, CSV, JPG, PNG, WEBP и APK с базой electro_db.db");
   }
   return result;
  }
