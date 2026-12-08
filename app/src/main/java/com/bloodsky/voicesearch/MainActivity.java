@@ -35,7 +35,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  Model model; SpeechService speech; Recognizer recognizer;
  TextView status, docs, count; EditText query; LinearLayout results; Button mic,add,clear;
  boolean loading=true, importing=false, destroyed=false; int generation=0;
- Runnable pending; ScrollView scroll; DocumentReader.Passage displayed; boolean finalSpeech=false;
+ Runnable pending; ScrollView scroll; android.webkit.WebView google; int mode=0; String lastWebQuery=""; DocumentReader.Passage displayed; boolean finalSpeech=false;
  int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);return v;}
  Button button(String t){Button b=new Button(this);b.setText(t);b.setAllCaps(false);return b;}
@@ -47,10 +47,15 @@ public class MainActivity extends Activity implements RecognitionListener {
   LinearLayout buttons=new LinearLayout(this);add=button("+ Документы");clear=button("Очистить");
   buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(clear,new LinearLayout.LayoutParams(0,-2,1));root.addView(buttons);
   docs=label("Документы: 0",14);root.addView(docs);docs.setMaxLines(1);
+  Spinner modes=new Spinner(this);ArrayAdapter<String> modeAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Документы · офлайн","Автоматический · документы + Google","Google · онлайн"});modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);modes.setAdapter(modeAdapter);root.addView(modes);
   mic=button("Начать прослушивание");mic.setEnabled(false);root.addView(mic);
   query=new EditText(this);query.setSingleLine(false);query.setMaxLines(3);query.setHint("Произнесите или введите фразу");root.addView(query);
   count=label("Результаты поиска",15);root.addView(count);
   scroll=new ScrollView(this);results=new LinearLayout(this);results.setOrientation(1);scroll.addView(results);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+  google=new android.webkit.WebView(this);google.setVisibility(View.GONE);root.addView(google,new LinearLayout.LayoutParams(-1,0,1));
+  google.getSettings().setJavaScriptEnabled(true);google.getSettings().setDomStorageEnabled(true);google.getSettings().setAllowFileAccess(false);google.getSettings().setAllowContentAccess(false);google.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+  google.setWebViewClient(new android.webkit.WebViewClient(){@Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,android.webkit.WebResourceRequest request){return !"https".equalsIgnoreCase(request.getUrl().getScheme());}@Override public void onReceivedError(android.webkit.WebView view,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error){if(request.isForMainFrame()&&google.getVisibility()==View.VISIBLE)count.setText("Google · ошибка подключения");}});
+  modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(mode==position)return;mode=position;displayed=null;lastWebQuery="";hideGoogle();if(mode!=0)status.setText("Онлайн-режим · вопрос отправляется в Google");scheduleSearch();}public void onNothingSelected(AdapterView<?> parent){}});
   add.setOnClickListener(v->pick());clear.setOnClickListener(v->confirmClear());mic.setOnClickListener(v->{if(speech!=null)stop();else start();});
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int before,int c){scheduleSearch();}public void afterTextChanged(Editable e){}});
   add.setEnabled(false);clear.setEnabled(false);
@@ -83,8 +88,9 @@ public class MainActivity extends Activity implements RecognitionListener {
  void scheduleSearch(){
   final int token=++generation;if(pending!=null)handler.removeCallbacks(pending);
   String q=query.getText().toString();List<DocumentReader.Passage> snapshot=passages; final boolean complete=finalSpeech||speech==null;
-  pending=()->searchWorker.execute(()->{List<SearchEngine.Hit> hits=SearchEngine.search(snapshot,q);runOnUiThread(()->{if(!destroyed&&token==generation)render(hits,q,complete);});});
-  handler.postDelayed(pending,complete?0:280);
+  final int searchMode=mode;
+  pending=()->searchWorker.execute(()->{List<SearchEngine.Hit> hits=searchMode==2?Collections.emptyList():SearchEngine.search(snapshot,q);runOnUiThread(()->{if(!destroyed&&token==generation)render(hits,q,complete);});});
+  handler.postDelayed(pending,complete?(speech==null&&mode!=0?650:0):280);
  }
  CharSequence highlight(String body,String q){
   SpannableString span=new SpannableString(body);
@@ -119,6 +125,10 @@ public class MainActivity extends Activity implements RecognitionListener {
   return out.toString();
  }
  void render(List<SearchEngine.Hit> hits,String q,boolean complete){
+  if(q.trim().isEmpty()){hideGoogle();}
+  else if(mode==2||(mode==1&&(hits.isEmpty()||hits.get(0).score<1.5))){if(complete)showGoogle(q);return;}
+  else if(mode==1&&!complete&&google.getVisibility()==View.VISIBLE){return;}
+  else{hideGoogle();}
   if(!complete&&q.trim().split("\\s+").length<3&&displayed!=null)return;
   if(hits.isEmpty()&&!complete&&displayed!=null)return;
   if(!complete&&!hits.isEmpty()&&displayed==hits.get(0).p)return;
@@ -149,6 +159,17 @@ public class MainActivity extends Activity implements RecognitionListener {
   }
   if(changed)scroll.post(()->scroll.scrollTo(0,0));
  }
+ void hideGoogle(){
+  if(google.getVisibility()==View.VISIBLE){google.stopLoading();google.setVisibility(View.GONE);scroll.setVisibility(View.VISIBLE);lastWebQuery="";}
+ }
+ void showGoogle(String q){
+  String text=q.trim();if(text.isEmpty())return;
+  if(google.getVisibility()==View.VISIBLE&&text.equals(lastWebQuery))return;
+  ++previewEpoch;displayed=null;results.removeAllViews();scroll.setVisibility(View.GONE);google.setVisibility(View.VISIBLE);
+  count.setText(mode==1?"Надёжного совпадения нет · Google":"Google · результаты интернета");
+  lastWebQuery=text;google.stopLoading();
+  google.loadUrl(new Uri.Builder().scheme("https").authority("www.google.com").path("search").appendQueryParameter("q",text).appendQueryParameter("hl","ru").build().toString());
+ }
  void showPdf(LinearLayout card,LinearLayout fallback,DocumentReader.Passage p,String q,int epoch){
   LinearLayout preview=new LinearLayout(this);preview.setOrientation(1);card.addView(preview);
   TextView info=label("Загрузка оригинальной страницы PDF…",13);info.setTextColor(Color.rgb(135,209,255));preview.addView(info);
@@ -177,7 +198,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  void start(){
   if(loading||model==null)return;
   if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},20);return;}
-  try{recognizer=new Recognizer(model,16000f);speech=new SpeechService(recognizer,16000f);if(!speech.startListening(this))throw new IOException("Микрофон недоступен");mic.setText("Остановить прослушивание");status.setText("● Слушаю · офлайн");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
+  try{recognizer=new Recognizer(model,16000f);speech=new SpeechService(recognizer,16000f);if(!speech.startListening(this))throw new IOException("Микрофон недоступен");mic.setText("Остановить прослушивание");status.setText(mode==0?"● Слушаю · офлайн":"● Слушаю · онлайн-поиск разрешён");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
   catch(Exception e){stop();status.setText("Ошибка микрофона: "+e.getMessage());}
  }
  void stop(){SpeechService s=speech;speech=null;if(s!=null){s.stop();s.shutdown();}if(recognizer!=null){recognizer.close();recognizer=null;}mic.setText("Начать прослушивание");status.setText(model==null?"Модель не готова":"Прослушивание остановлено");getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
@@ -189,5 +210,5 @@ public class MainActivity extends Activity implements RecognitionListener {
  @Override public void onError(Exception e){stop();status.setText("Ошибка: "+e.getMessage());}
  @Override public void onTimeout(){stop();}
  @Override protected void onStop(){super.onStop();if(speech!=null)stop();}
- @Override protected void onDestroy(){destroyed=true;previewEpoch++;previewWorker.shutdownNow();if(speech!=null)stop();if(model!=null)model.close();handler.removeCallbacksAndMessages(null);io.shutdown();searchWorker.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){destroyed=true;previewEpoch++;if(google!=null){google.stopLoading();google.destroy();}previewWorker.shutdownNow();if(speech!=null)stop();if(model!=null)model.close();handler.removeCallbacksAndMessages(null);io.shutdown();searchWorker.shutdownNow();super.onDestroy();}
 }
