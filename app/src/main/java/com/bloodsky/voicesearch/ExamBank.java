@@ -26,6 +26,16 @@ final class ExamBank {
   if(entry==null||entry.isDirectory())throw new IOException("Не найдена база electro_db.db");
   try(InputStream in=zip.getInputStream(entry);OutputStream out=new FileOutputStream(file)){DocumentReader.copy(in,out,max);}
  }
+ static boolean bundled(Context c){
+  try(InputStream ignored=c.getAssets().open("exam-bank.zip")){return true;}catch(IOException e){return false;}
+ }
+ static List<DocumentReader.Passage> readBundled(Context c)throws Exception{
+  File tmp=File.createTempFile("embedded-bank-",".zip",c.getCacheDir());
+  try{
+   try(InputStream in=c.getAssets().open("exam-bank.zip");OutputStream out=new FileOutputStream(tmp)){DocumentReader.copy(in,out,64*1024*1024);}
+   return read(c,Uri.fromFile(tmp));
+  }finally{tmp.delete();}
+ }
  static List<DocumentReader.Passage> read(Context c,Uri uri)throws Exception{
   File apk=File.createTempFile("exam-",".apk",c.getCacheDir());
   File database=File.createTempFile("exam-",".db",c.getCacheDir());

@@ -32,6 +32,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  volatile int previewEpoch=0;
  final android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
  List<DocumentReader.Passage> passages=new ArrayList<>();
+ List<DocumentReader.Passage> builtInBank=Collections.emptyList(); boolean bankReady=false;
  Model model; SpeechService speech; Recognizer recognizer;
  TextView status, docs, count; EditText query; LinearLayout results; Button mic,add,clear;
  boolean loading=true, importing=false; volatile boolean destroyed=false; volatile int generation=0;
@@ -64,8 +65,16 @@ public class MainActivity extends Activity implements RecognitionListener {
   add.setOnClickListener(v->pick());clear.setOnClickListener(v->manageDocuments());mic.setOnClickListener(v->{if(speech!=null)stop();else start();});
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int before,int c){scheduleSearch();}public void afterTextChanged(Editable e){}});
   add.setEnabled(false);clear.setEnabled(false);
-  io.execute(()->{List<DocumentReader.Passage> saved=load();runOnUiThread(()->{if(destroyed)return;passages=saved;add.setEnabled(true);clear.setEnabled(true);refreshDocs();scheduleSearch();});});
-  StorageService.unpack(this,"model-ru","model",m->{if(destroyed){m.close();return;}model=m;loading=false;mic.setEnabled(true);status.setText("Готово · распознавание офлайн");},e->{loading=false;status.setText("Ошибка модели: "+e.getMessage());});
+  io.execute(()->{
+   List<DocumentReader.Passage> saved=load();List<DocumentReader.Passage> bank=Collections.emptyList();String error=null;
+   if(ExamBank.bundled(this)){
+    try{bank=ExamBank.readBundled(this);saved.removeIf(p->ExamBank.isBank(p.file));saved.addAll(bank);}
+    catch(Exception e){error="Не удалось загрузить встроенную базу: "+e.getMessage();}
+   }
+   final List<DocumentReader.Passage> ready=bank;final String failure=error;
+   runOnUiThread(()->{if(destroyed)return;builtInBank=ready;passages=saved;bankReady=true;add.setEnabled(true);clear.setEnabled(true);refreshDocs();scheduleSearch();if(model!=null)mic.setEnabled(true);if(failure!=null)new AlertDialog.Builder(this).setTitle("Встроенная база").setMessage(failure).setPositiveButton("OK",null).show();});
+  });
+  StorageService.unpack(this,"model-ru","model",m->{if(destroyed){m.close();return;}model=m;loading=false;mic.setEnabled(bankReady);status.setText("Готово · распознавание офлайн");},e->{loading=false;status.setText("Ошибка модели: "+e.getMessage());});
  }
  List<DocumentReader.Passage> activePassages(){
   if(activeSource==passages&&activeDisabled!=null&&activeDisabled.equals(disabled)&&activeSnapshot!=null)return activeSnapshot;
@@ -95,7 +104,7 @@ public class MainActivity extends Activity implements RecognitionListener {
    .setNeutralButton("Очистить всё",(d,w)->confirmClear()).setNegativeButton("Отмена",null).show();
  }
  void removeDocument(String file){
-  if(importing)return;importing=true;add.setEnabled(false);clear.setEnabled(false);
+  if(importing)return;if(!builtInBank.isEmpty()&&ExamBank.isBank(file)){disabled.add(file);prefs.edit().putStringSet("disabled",new HashSet<>(disabled)).apply();refreshDocs();displayed=null;scheduleSearch();Toast.makeText(this,"Встроенная база отключена, её можно включить снова",Toast.LENGTH_LONG).show();return;}importing=true;add.setEnabled(false);clear.setEnabled(false);
   List<DocumentReader.Passage> next=new ArrayList<>();for(DocumentReader.Passage p:passages)if(!p.file.equals(file))next.add(p);
   io.execute(()->{try{
    save(next);if(PdfPreview.isPdf(file))PdfPreview.source(this,file).delete();if(OcrReader.isImage(file))OcrReader.imageFile(this,file).delete();
@@ -118,7 +127,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   new AlertDialog.Builder(this).setTitle("История · "+questions.size()).setItems(labels.toArray(new String[0]),(d,i)->{finalSpeech=true;query.setText(questions.get(i));query.setSelection(query.length());scheduleSearch();})
    .setNegativeButton("Закрыть",null).setNeutralButton("Очистить",(d,w)->prefs.edit().remove("history").apply()).show();
  }
- String currentVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "0.8.0";}}
+ String currentVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "0.9.0";}}
  void checkUpdates(){
   Toast.makeText(this,"Проверка GitHub…",Toast.LENGTH_SHORT).show();
   io.execute(()->{
@@ -158,6 +167,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   io.execute(()->{
    ArrayList<DocumentReader.Passage> all=new ArrayList<>(old);StringBuilder errors=new StringBuilder();
    for(Uri u:uris){String name=name(u);try{
+    if(!builtInBank.isEmpty()&&name.toLowerCase(Locale.ROOT).endsWith(".apk"))throw new IOException("Эталонная база уже встроена в приложение");
     List<DocumentReader.Passage> imported=DocumentReader.read(this,u,name);
     if(imported.isEmpty())throw new IOException("Текст не распознан");
     if(PdfPreview.isPdf(name))PdfPreview.store(this,u,name);
@@ -169,10 +179,10 @@ public class MainActivity extends Activity implements RecognitionListener {
   });
  }
  String name(Uri u){try(Cursor c=getContentResolver().query(u,null,null,null,null)){if(c!=null&&c.moveToFirst()){int col=c.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(col>=0)return c.getString(col);}}catch(Exception ignored){}return u.getLastPathSegment()==null?"document":u.getLastPathSegment();}
- void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);int enabled=0;for(String n:names)if(!disabled.contains(n))enabled++;docs.setText("Документы: "+enabled+"/"+names.size()+" · "+passages.size()+" фрагментов");}
- void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();disabled.clear();prefs.edit().putStringSet("disabled",new HashSet<>(disabled)).apply();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();PdfPreview.clear(this);OcrReader.clearImages(this);ExamBank.clear(this);});}).show();}
+ void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);int enabled=0;for(String n:names)if(!disabled.contains(n))enabled++;docs.setText("Источники: "+enabled+"/"+names.size()+" · "+passages.size()+" записей"+(builtInBank.isEmpty()?"":" · эталон встроен"));}
+ void confirmClear(){new AlertDialog.Builder(this).setTitle("Очистить загруженные документы?").setMessage("Исходные файлы и встроенная эталонная база сохранятся.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>(builtInBank);disabled.clear();prefs.edit().putStringSet("disabled",new HashSet<>(disabled)).apply();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();PdfPreview.clear(this);OcrReader.clearImages(this);if(builtInBank.isEmpty())ExamBank.clear(this);});}).show();}
  List<DocumentReader.Passage> load(){ArrayList<DocumentReader.Passage> list=new ArrayList<>();try(FileInputStream in=openFileInput("passages.json")){ByteArrayOutputStream out=new ByteArrayOutputStream();DocumentReader.copy(in,out,128*1024*1024);JSONArray a=new JSONArray(out.toString("UTF-8"));for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);list.add(new DocumentReader.Passage(p.getString(0),p.getString(1),p.getString(2),p.optString(3,"")));}}catch(Exception ignored){}return list;}
- void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list)a.put(new JSONArray().put(p.file).put(p.location).put(p.text).put(p.html));File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
+ void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list){if(!builtInBank.isEmpty()&&ExamBank.isBank(p.file))continue;a.put(new JSONArray().put(p.file).put(p.location).put(p.text).put(p.html));}File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
  void scheduleSearch(){
   final int token=++generation;if(pending!=null)handler.removeCallbacks(pending);
   String q=query.getText().toString();List<DocumentReader.Passage> snapshot=activePassages(); final boolean complete=finalSpeech||speech==null;

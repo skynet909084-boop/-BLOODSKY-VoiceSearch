@@ -36,9 +36,27 @@ jobs:
           for lang in rus eng; do
             curl -fL --retry 3 "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/${lang}.traineddata" -o "app/src/main/assets/tessdata/${lang}.traineddata"
           done
+      - name: Embed and validate exam bank
+        run: |
+          mkdir -p app/src/main/assets
+          test -f exam-bank.zip || { echo "::error::Upload exam-bank.zip to the repository root before building 0.9.0"; exit 1; }
+          python3 - <<'PY'
+          import zipfile, sqlite3, tempfile, pathlib
+          with zipfile.ZipFile("exam-bank.zip") as z:
+              assert z.testzip() is None
+              with tempfile.TemporaryDirectory() as d:
+                  p = pathlib.Path(d) / "exam.db"
+                  p.write_bytes(z.read("assets/electro_db.db"))
+                  with sqlite3.connect(p) as db:
+                      n = db.execute("SELECT COUNT(*) FROM QUESTIONS").fetchone()[0]
+                      a = db.execute("SELECT COUNT(*) FROM ANSWERS").fetchone()[0]
+                      assert n == 6190 and a == 22630, (n, a)
+                      print("Validated exam bank:", n, "questions,", a, "answers")
+          PY
+          cp exam-bank.zip app/src/main/assets/exam-bank.zip
       - run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: BLOODSKY-VoiceSearch-0.8.0
+          name: BLOODSKY-VoiceSearch-0.9.0
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
