@@ -35,22 +35,23 @@ public class MainActivity extends Activity implements RecognitionListener {
  Model model; SpeechService speech; Recognizer recognizer;
  TextView status, docs, count; EditText query; LinearLayout results; Button mic,add,clear;
  boolean loading=true, importing=false; volatile boolean destroyed=false; volatile int generation=0;
- SearchEngine.Index cachedIndex; List<DocumentReader.Passage> indexedSnapshot; LinearLayout controls,heading; boolean focusMode=false; Button focus;
+ SearchEngine.Index cachedIndex; List<DocumentReader.Passage> indexedSnapshot; LinearLayout controls,heading; boolean focusMode=false; Button focus,menu; android.content.SharedPreferences prefs; Set<String> disabled=new HashSet<>(); List<DocumentReader.Passage> activeSnapshot,activeSource; Set<String> activeDisabled; boolean historyEnabled=true;
  Runnable pending; ScrollView scroll; android.webkit.WebView google; int mode=0; String lastWebQuery=""; DocumentReader.Passage displayed; boolean finalSpeech=false;
  int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);return v;}
  Button button(String t){Button b=new Button(this);b.setText(t);b.setAllCaps(false);b.setMinHeight(dp(38));b.setMinimumHeight(dp(38));return b;}
  @Override public void onCreate(Bundle b){
-  super.onCreate(b);PDFBoxResourceLoader.init(getApplicationContext());
+  super.onCreate(b);PDFBoxResourceLoader.init(getApplicationContext());prefs=getSharedPreferences("voice_settings",MODE_PRIVATE);disabled=new HashSet<>(prefs.getStringSet("disabled",Collections.emptySet()));historyEnabled=prefs.getBoolean("history_enabled",true);
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(8),dp(6),dp(8),dp(6));root.setBackgroundColor(Color.rgb(20,23,30));setContentView(root);
   heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);root.addView(heading);
   TextView title=label("BLOODSKY · VoiceSearch",19);title.setTextColor(Color.WHITE);heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
   focus=button("⛶");focus.setContentDescription("Полноэкранный режим");heading.addView(focus,new LinearLayout.LayoutParams(dp(54),dp(40)));focus.setOnClickListener(v->setFocusMode(!focusMode));
+  menu=button("⋮");menu.setContentDescription("Настройки");heading.addView(menu,new LinearLayout.LayoutParams(dp(42),dp(40)));menu.setOnClickListener(v->openMenu());
   status=label("Подготовка русской модели…",14);root.addView(status);
   controls=new LinearLayout(this);controls.setOrientation(1);root.addView(controls);
-  LinearLayout buttons=new LinearLayout(this);add=button("+ Документы");clear=button("Очистить");
+  LinearLayout buttons=new LinearLayout(this);add=button("+ Документы");clear=button("Файлы");
   buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(clear,new LinearLayout.LayoutParams(0,-2,1));controls.addView(buttons);
-  docs=label("Документы: 0",14);controls.addView(docs);docs.setMaxLines(1);
+  docs=label("Документы: 0",14);controls.addView(docs);docs.setMaxLines(1);docs.setOnClickListener(v->manageDocuments());
   Spinner modes=new Spinner(this);ArrayAdapter<String> modeAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Документы · офлайн","Автоматический · документы + Google","Google · онлайн"});modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);modes.setAdapter(modeAdapter);controls.addView(modes);
   mic=button("Начать прослушивание");mic.setEnabled(false);controls.addView(mic);
   query=new EditText(this);query.setSingleLine(false);query.setMaxLines(2);query.setTextSize(17);query.setPadding(dp(8),dp(6),dp(8),dp(6));query.setHint("Произнесите или введите фразу");root.addView(query);
@@ -60,11 +61,87 @@ public class MainActivity extends Activity implements RecognitionListener {
   google.getSettings().setJavaScriptEnabled(true);google.getSettings().setDomStorageEnabled(true);google.getSettings().setAllowFileAccess(false);google.getSettings().setAllowContentAccess(false);google.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
   google.setWebViewClient(new android.webkit.WebViewClient(){@Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,android.webkit.WebResourceRequest request){return !"https".equalsIgnoreCase(request.getUrl().getScheme());}@Override public void onReceivedError(android.webkit.WebView view,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error){if(request.isForMainFrame()&&google.getVisibility()==View.VISIBLE)count.setText("Google · ошибка подключения");}});
   modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(mode==position)return;mode=position;displayed=null;lastWebQuery="";hideGoogle();if(mode!=0)status.setText("Онлайн-режим · вопрос отправляется в Google");scheduleSearch();}public void onNothingSelected(AdapterView<?> parent){}});
-  add.setOnClickListener(v->pick());clear.setOnClickListener(v->confirmClear());mic.setOnClickListener(v->{if(speech!=null)stop();else start();});
+  add.setOnClickListener(v->pick());clear.setOnClickListener(v->manageDocuments());mic.setOnClickListener(v->{if(speech!=null)stop();else start();});
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int before,int c){scheduleSearch();}public void afterTextChanged(Editable e){}});
   add.setEnabled(false);clear.setEnabled(false);
   io.execute(()->{List<DocumentReader.Passage> saved=load();runOnUiThread(()->{if(destroyed)return;passages=saved;add.setEnabled(true);clear.setEnabled(true);refreshDocs();scheduleSearch();});});
   StorageService.unpack(this,"model-ru","model",m->{if(destroyed){m.close();return;}model=m;loading=false;mic.setEnabled(true);status.setText("Готово · распознавание офлайн");},e->{loading=false;status.setText("Ошибка модели: "+e.getMessage());});
+ }
+ List<DocumentReader.Passage> activePassages(){
+  if(activeSource==passages&&activeDisabled!=null&&activeDisabled.equals(disabled)&&activeSnapshot!=null)return activeSnapshot;
+  activeSource=passages;activeDisabled=new HashSet<>(disabled);
+  if(disabled.isEmpty())activeSnapshot=passages;
+  else{activeSnapshot=new ArrayList<>();for(DocumentReader.Passage p:passages)if(!disabled.contains(p.file))activeSnapshot.add(p);}
+  return activeSnapshot;
+ }
+ void openMenu(){
+  String[] items={"Управление документами","История поиска","История: "+(historyEnabled?"включена":"выключена"),"Проверить обновления","О приложении"};
+  new AlertDialog.Builder(this).setTitle("BLOODSKY VoiceSearch").setItems(items,(d,i)->{
+   if(i==0)manageDocuments();else if(i==1)showHistory();else if(i==2){historyEnabled=!historyEnabled;prefs.edit().putBoolean("history_enabled",historyEnabled).apply();Toast.makeText(this,historyEnabled?"История включена":"История выключена",Toast.LENGTH_SHORT).show();}
+   else if(i==3)checkUpdates();else new AlertDialog.Builder(this).setTitle("Версия "+currentVersion()).setMessage("Автономный голосовой поиск Vosk. OCR Tesseract (русский + английский). Документы и история хранятся на устройстве. Google получает только запрос в онлайн-режимах.").setPositiveButton("OK",null).show();
+  }).show();
+ }
+ void manageDocuments(){
+  if(importing){Toast.makeText(this,"Идёт импорт",Toast.LENGTH_SHORT).show();return;}
+  LinkedHashSet<String> unique=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)unique.add(p.file);
+  String[] files=unique.toArray(new String[0]);if(files.length==0){new AlertDialog.Builder(this).setTitle("Документов нет").setPositiveButton("Добавить",(d,w)->pick()).setNegativeButton("Закрыть",null).show();return;}
+  boolean[] checked=new boolean[files.length];for(int i=0;i<files.length;i++)checked[i]=!disabled.contains(files[i]);
+  new AlertDialog.Builder(this).setTitle("Документы в поиске").setMultiChoiceItems(files,checked,(d,i,on)->checked[i]=on)
+   .setPositiveButton("Сохранить",(d,w)->{disabled.clear();for(int i=0;i<files.length;i++)if(!checked[i])disabled.add(files[i]);prefs.edit().putStringSet("disabled",new HashSet<>(disabled)).apply();refreshDocs();displayed=null;scheduleSearch();})
+   .setNegativeButton("Закрыть",null).setNeutralButton("Удалить…",(d,w)->chooseDelete(files)).show();
+ }
+ void chooseDelete(String[] files){
+  new AlertDialog.Builder(this).setTitle("Удалить из локальной базы").setItems(files,(d,i)->new AlertDialog.Builder(this).setTitle("Удалить "+files[i]+"?").setMessage("Исходный файл останется на телефоне.").setPositiveButton("Удалить",(x,y)->removeDocument(files[i])).setNegativeButton("Отмена",null).show())
+   .setNeutralButton("Очистить всё",(d,w)->confirmClear()).setNegativeButton("Отмена",null).show();
+ }
+ void removeDocument(String file){
+  if(importing)return;importing=true;add.setEnabled(false);clear.setEnabled(false);
+  List<DocumentReader.Passage> next=new ArrayList<>();for(DocumentReader.Passage p:passages)if(!p.file.equals(file))next.add(p);
+  io.execute(()->{try{
+   save(next);if(PdfPreview.isPdf(file))PdfPreview.source(this,file).delete();if(OcrReader.isImage(file))OcrReader.imageFile(this,file).delete();
+   runOnUiThread(()->{if(destroyed)return;passages=next;disabled.remove(file);prefs.edit().putStringSet("disabled",new HashSet<>(disabled)).apply();importing=false;add.setEnabled(true);clear.setEnabled(true);refreshDocs();displayed=null;scheduleSearch();});
+  }catch(Exception e){runOnUiThread(()->{if(destroyed)return;importing=false;add.setEnabled(true);clear.setEnabled(true);Toast.makeText(this,"Ошибка удаления",Toast.LENGTH_LONG).show();});}});
+ }
+ JSONArray readHistory(){try{return new JSONArray(prefs.getString("history","[]"));}catch(Exception e){return new JSONArray();}}
+ void recordHistory(String q,String source){
+  if(!historyEnabled)return;try{
+   JSONArray old=readHistory();JSONObject first=old.optJSONObject(0);
+   if(first!=null&&q.equals(first.optString("q"))&&source.equals(first.optString("source")))return;
+   JSONArray next=new JSONArray();next.put(new JSONObject().put("q",q).put("source",source).put("time",System.currentTimeMillis()));
+   for(int i=0;i<Math.min(99,old.length());i++)next.put(old.get(i));
+   prefs.edit().putString("history",next.toString()).apply();
+  }catch(Exception ignored){}
+ }
+ void showHistory(){
+  JSONArray a=readHistory();ArrayList<String> labels=new ArrayList<>();ArrayList<String> questions=new ArrayList<>();
+  for(int i=0;i<a.length();i++){JSONObject h=a.optJSONObject(i);if(h==null)continue;String q=h.optString("q");questions.add(q);labels.add(q+"\n"+h.optString("source"));}
+  new AlertDialog.Builder(this).setTitle("История · "+questions.size()).setItems(labels.toArray(new String[0]),(d,i)->{finalSpeech=true;query.setText(questions.get(i));query.setSelection(query.length());scheduleSearch();})
+   .setNegativeButton("Закрыть",null).setNeutralButton("Очистить",(d,w)->prefs.edit().remove("history").apply()).show();
+ }
+ String currentVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "0.7.0";}}
+ void checkUpdates(){
+  Toast.makeText(this,"Проверка GitHub…",Toast.LENGTH_SHORT).show();
+  io.execute(()->{
+   try{
+    String base="https://api.github.com/repos/skynet909084-boop/-BLOODSKY-VoiceSearch/actions/artifacts?per_page=50";
+    java.net.HttpURLConnection connection=(java.net.HttpURLConnection)new java.net.URL(base).openConnection();
+    connection.setConnectTimeout(10000);connection.setReadTimeout(10000);connection.setRequestProperty("Accept","application/vnd.github+json");connection.setRequestProperty("User-Agent","BLOODSKY-VoiceSearch");
+    JSONArray items;try(InputStream in=connection.getInputStream()){ByteArrayOutputStream data=new ByteArrayOutputStream();DocumentReader.copy(in,data,2*1024*1024);items=new JSONObject(data.toString("UTF-8")).getJSONArray("artifacts");}finally{connection.disconnect();}
+    String latest=currentVersion();long run=0,artifact=0;
+    for(int i=0;i<items.length();i++){JSONObject item=items.getJSONObject(i);if(item.optBoolean("expired"))continue;String name=item.optString("name");if(!name.matches("BLOODSKY-VoiceSearch-\\d+\\.\\d+\\.\\d+"))continue;String v=name.substring("BLOODSKY-VoiceSearch-".length());if(versionCompare(v,latest)>0){JSONObject workflow=item.optJSONObject("workflow_run");if(workflow==null)continue;latest=v;run=workflow.optLong("id");artifact=item.optLong("id");}}
+    final String version=latest;final long runId=run,artifactId=artifact;
+    runOnUiThread(()->{if(destroyed)return;if(runId==0||artifactId==0){new AlertDialog.Builder(this).setTitle("Обновления").setMessage("В доступных сборках более новой версии не найдено.").setPositiveButton("OK",null).show();return;}
+     new AlertDialog.Builder(this).setTitle("Доступна версия "+version).setMessage("Скачивание ZIP и установка APK выполняются вручную через GitHub.").setPositiveButton("Скачать",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/skynet909084-boop/-BLOODSKY-VoiceSearch/actions/runs/"+runId+"/artifacts/"+artifactId)));}catch(Exception e){Toast.makeText(this,"Браузер недоступен",Toast.LENGTH_SHORT).show();}}).setNegativeButton("Позже",null).show();
+    });
+   }catch(Exception e){runOnUiThread(()->{if(!destroyed)Toast.makeText(this,"Не удалось проверить GitHub",Toast.LENGTH_LONG).show();});}
+  });
+ }
+ int versionCompare(String a,String b){try{String[] x=a.split("\\."),y=b.split("\\.");for(int i=0;i<3;i++){int c=Integer.compare(Integer.parseInt(x[i]),Integer.parseInt(y[i]));if(c!=0)return c;}}catch(Exception ignored){}return 0;}
+ void showImage(LinearLayout card,LinearLayout fallback,DocumentReader.Passage p,int epoch){
+  previewWorker.execute(()->{if(epoch!=previewEpoch)return;try{
+   android.graphics.Bitmap image=OcrReader.decode(OcrReader.imageFile(this,p.file),2000);
+   runOnUiThread(()->{if(destroyed||epoch!=previewEpoch){image.recycle();return;}addPdfImage(card,image);fallback.setVisibility(View.GONE);});
+  }catch(Exception ignored){}});
  }
  void setFocusMode(boolean active){
   focusMode=active;controls.setVisibility(active?View.GONE:View.VISIBLE);
@@ -82,8 +159,9 @@ public class MainActivity extends Activity implements RecognitionListener {
    ArrayList<DocumentReader.Passage> all=new ArrayList<>(old);StringBuilder errors=new StringBuilder();
    for(Uri u:uris){String name=name(u);try{
     List<DocumentReader.Passage> imported=DocumentReader.read(this,u,name);
-    if(imported.isEmpty())throw new IOException("Нет извлекаемого текста (возможно, скан)");
+    if(imported.isEmpty())throw new IOException("Текст не распознан");
     if(PdfPreview.isPdf(name))PdfPreview.store(this,u,name);
+    if(OcrReader.isImage(name))OcrReader.storeImage(this,u,name);
     all.removeIf(p->p.file.equals(name));all.addAll(imported);
    }catch(Exception e){errors.append(name).append(": ").append(e.getMessage()).append('\n');}}
    try{save(all);}catch(Exception e){errors.append("Сохранение: ").append(e.getMessage());}
@@ -91,13 +169,13 @@ public class MainActivity extends Activity implements RecognitionListener {
   });
  }
  String name(Uri u){try(Cursor c=getContentResolver().query(u,null,null,null,null)){if(c!=null&&c.moveToFirst()){int col=c.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(col>=0)return c.getString(col);}}catch(Exception ignored){}return u.getLastPathSegment()==null?"document":u.getLastPathSegment();}
- void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);docs.setText("Документы: "+names.size()+" · "+passages.size()+" фрагментов");}
- void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();PdfPreview.clear(this);});}).show();}
+ void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);int enabled=0;for(String n:names)if(!disabled.contains(n))enabled++;docs.setText("Документы: "+enabled+"/"+names.size()+" · "+passages.size()+" фрагментов");}
+ void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();disabled.clear();prefs.edit().putStringSet("disabled",new HashSet<>(disabled)).apply();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();PdfPreview.clear(this);OcrReader.clearImages(this);});}).show();}
  List<DocumentReader.Passage> load(){ArrayList<DocumentReader.Passage> list=new ArrayList<>();try(FileInputStream in=openFileInput("passages.json")){ByteArrayOutputStream out=new ByteArrayOutputStream();DocumentReader.copy(in,out,128*1024*1024);JSONArray a=new JSONArray(out.toString("UTF-8"));for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);list.add(new DocumentReader.Passage(p.getString(0),p.getString(1),p.getString(2),p.optString(3,"")));}}catch(Exception ignored){}return list;}
  void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list)a.put(new JSONArray().put(p.file).put(p.location).put(p.text).put(p.html));File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
  void scheduleSearch(){
   final int token=++generation;if(pending!=null)handler.removeCallbacks(pending);
-  String q=query.getText().toString();List<DocumentReader.Passage> snapshot=passages; final boolean complete=finalSpeech||speech==null;
+  String q=query.getText().toString();List<DocumentReader.Passage> snapshot=activePassages(); final boolean complete=finalSpeech||speech==null;
   final int searchMode=mode;
   pending=()->searchWorker.execute(()->{
    if(destroyed||token!=generation)return;
@@ -105,6 +183,11 @@ public class MainActivity extends Activity implements RecognitionListener {
    if(searchMode!=2&&!q.trim().isEmpty()){
     if(indexedSnapshot!=snapshot||cachedIndex==null){cachedIndex=new SearchEngine.Index(snapshot);indexedSnapshot=snapshot;}
     hits=cachedIndex.search(q,()->destroyed||token!=generation);
+    String cleaned=SearchEngine.cleanQuery(q);
+    if(!cleaned.isEmpty()&&!cleaned.equals(q)&&(hits.isEmpty()||hits.get(0).score<1.5)){
+     List<SearchEngine.Hit> retry=cachedIndex.search(cleaned,()->destroyed||token!=generation);
+     if(!retry.isEmpty()&&(hits.isEmpty()||retry.get(0).score>hits.get(0).score))hits=retry;
+    }
    }
    final List<SearchEngine.Hit> found=hits;
    runOnUiThread(()->{if(!destroyed&&token==generation)render(found,q,complete);});
@@ -144,6 +227,7 @@ public class MainActivity extends Activity implements RecognitionListener {
   return out.toString();
  }
  void render(List<SearchEngine.Hit> hits,String q,boolean complete){
+  if(complete&&!q.trim().isEmpty())recordHistory(q,mode==2||(mode==1&&(hits.isEmpty()||hits.get(0).score<1.5))?"Google":hits.isEmpty()?"Нет совпадений":hits.get(0).p.file+" · "+hits.get(0).p.location);
   if(q.trim().isEmpty()){hideGoogle();}
   else if(mode==2||(mode==1&&(hits.isEmpty()||hits.get(0).score<1.5))){if(complete)showGoogle(q);return;}
   else if(mode==1&&!complete&&google.getVisibility()==View.VISIBLE){return;}
@@ -168,6 +252,7 @@ public class MainActivity extends Activity implements RecognitionListener {
    if(hasPdf&&PdfPreview.source(this,h.p.file).isFile()&&pdfPreviews<2){pdfPreviews++;showPdf(card,textFallback,h.p,q,epoch);}
    else if(hasPdf&&!PdfPreview.source(this,h.p.file).isFile()){TextView note=label("Для показа оригинала PDF добавьте этот файл повторно",13);note.setTextColor(Color.rgb(255,200,105));card.addView(note);}
    card.addView(textFallback);
+   if(OcrReader.isImage(h.p.file)&&OcrReader.imageFile(this,h.p.file).isFile()){showImage(card,textFallback,h.p,epoch);}
    if(!h.p.html.isEmpty()){showOffice(textFallback,index,rank==0?18:8);continue;}
    if(h.p.file.toLowerCase(Locale.ROOT).matches(".*\\.(docx|xlsx)$")){TextView note=label("Для отображения форматирования импортируйте файл повторно",13);note.setTextColor(Color.rgb(255,200,105));textFallback.addView(note);}
    TextView body=label("",19);body.setText(highlight(h.p.text,q));body.setTextColor(Color.WHITE);body.setTextIsSelectable(true);textFallback.addView(body);

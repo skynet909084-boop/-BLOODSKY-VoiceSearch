@@ -19,16 +19,19 @@ final class DocumentReader {
  static List<Passage> read(Context c,Uri uri,String name) throws Exception {
   ArrayList<Passage> result=new ArrayList<>();
   String lower=name.toLowerCase(Locale.ROOT);
+  if(OcrReader.isImage(name)){add(result,name,"Изображение",OcrReader.readImage(c,uri));return result;}
   try(InputStream in=c.getContentResolver().openInputStream(uri)){
    if(in==null) throw new IOException("Файл недоступен");
    if(lower.endsWith(".pdf")){
     try(PDDocument doc=PDDocument.load(in)){
      PDFTextStripper stripper=new PDFTextStripper();
      stripper.setSortByPosition(true);
+     List<Integer> scans=new ArrayList<>();
      for(int page=1;page<=doc.getNumberOfPages();page++){
       stripper.setStartPage(page);stripper.setEndPage(page);
-      add(result,name,"Страница "+page,stripper.getText(doc));
+      String text=stripper.getText(doc);if(SearchEngine.norm(text).length()<8)scans.add(page);else add(result,name,"Страница "+page,text);
      }
+     if(!scans.isEmpty()){OcrReader.readPdf(c,uri,name,scans,result);result.sort(Comparator.comparingInt(p->PdfPreview.pageNumber(p)));}
     }
    } else if(lower.endsWith(".txt")||lower.endsWith(".csv")){
     ByteArrayOutputStream out=new ByteArrayOutputStream();
@@ -52,7 +55,7 @@ final class DocumentReader {
     }
     if(lower.endsWith(".docx"))OfficeMarkup.readWord(entries,name,result);
     else OfficeMarkup.readExcel(entries,name,result);
-   }else throw new IOException("Поддерживаются PDF, DOCX, XLSX, TXT и CSV");
+   }else throw new IOException("Поддерживаются PDF, DOCX, XLSX, TXT, CSV, JPG, PNG и WEBP");
   }
   return result;
  }

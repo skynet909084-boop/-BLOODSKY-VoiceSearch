@@ -1,11 +1,16 @@
 package com.bloodsky.voicesearch;
 import java.util.*;
-import java.util.function.BooleanSupplier;
+
 import java.util.regex.Pattern;
 
 final class SearchEngine {
+ interface Cancel {boolean cancelled();}
  static final Pattern NONWORD=Pattern.compile("[^\\p{L}\\p{N}]+");
- static String norm(String text){return NONWORD.matcher(text.toLowerCase(Locale.ROOT).replace('ё','е')).replaceAll(" ").trim();}
+ static String norm(String text){String t=NONWORD.matcher(text.toLowerCase(Locale.ROOT).replace('ё','е')).replaceAll(" ").trim();
+  return t.replaceAll("(?<![\\p{L}\\p{N}])п у э(?![\\p{L}\\p{N}])","пуэ")
+   .replaceAll("(?<![\\p{L}\\p{N}])п т э э п(?![\\p{L}\\p{N}])","птээп")
+   .replaceAll("(?<![\\p{L}\\p{N}])п о т э э(?![\\p{L}\\p{N}])","потээ")
+   .replaceAll("(?<![\\p{L}\\p{N}])у з о(?![\\p{L}\\p{N}])","узо");}
  static class Hit {
   final DocumentReader.Passage p; final double score;
   Hit(DocumentReader.Passage p,double score){this.p=p;this.score=score;}
@@ -36,12 +41,12 @@ final class SearchEngine {
     }
    }
   }
-  List<Hit> search(String query,BooleanSupplier cancelled){
+  List<Hit> search(String query,Cancel cancelled){
    String q=norm(query);if(q.isEmpty())return Collections.emptyList();
    String[] words=q.split(" ");Map<String,Map<String,Double>> matches=new HashMap<>();
    BitSet candidates=new BitSet(entries.length);
    for(String word:new LinkedHashSet<>(Arrays.asList(words))){
-    if(cancelled.getAsBoolean())return Collections.emptyList();
+    if(cancelled.cancelled())return Collections.emptyList();
     Map<String,Double> m=new HashMap<>();matches.put(word,m);
     if(postings.containsKey(word))m.put(word,1.0);
     if(word.length()>=4){
@@ -62,7 +67,7 @@ final class SearchEngine {
    ArrayList<Ranked> hits=new ArrayList<>();
    // A literal substring can span punctuation or an incomplete word, so check every cached string.
    for(int i=0;i<entries.length;i++){
-    if((i&127)==0&&cancelled.getAsBoolean())return Collections.emptyList();
+    if((i&127)==0&&cancelled.cancelled())return Collections.emptyList();
     Entry e=entries[i];String t=e.normalized;double score=0;
     int pos=t.indexOf(q);
     if(pos>=0){
@@ -84,6 +89,9 @@ final class SearchEngine {
    ArrayList<Hit> out=new ArrayList<>();for(int i=0;i<Math.min(30,hits.size());i++){Ranked r=hits.get(i);out.add(new Hit(r.e.p,r.score));}
    return out;
   }
+ }
+ static String cleanQuery(String raw){
+  return raw.replaceFirst("(?iu)^\\s*(?:так[,.]?\\s+|ну[,.]?\\s+|следующий вопрос[,:.]?\\s+|вопрос номер\\s+\\d+[,:.]?\\s+)+","").trim();
  }
  static List<Hit> search(List<DocumentReader.Passage> passages,String query){return new Index(passages).search(query,()->false);}
  static boolean distanceOne(String a,String b){

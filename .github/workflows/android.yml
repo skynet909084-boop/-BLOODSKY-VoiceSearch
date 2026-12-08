@@ -30,9 +30,15 @@ jobs:
           mkdir -p app/src/main/assets
           mv /tmp/vosk/vosk-model-small-ru-0.22 app/src/main/assets/model-ru
           echo vosk-model-small-ru-0.22-v1 > app/src/main/assets/model-ru/uuid
+      - name: Prepare offline OCR models
+        run: |
+          mkdir -p app/src/main/assets/tessdata
+          for lang in rus eng; do
+            curl -fL --retry 3 "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/${lang}.traineddata" -o "app/src/main/assets/tessdata/${lang}.traineddata"
+          done
       - run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: BLOODSKY-VoiceSearch-0.6.0
+          name: BLOODSKY-VoiceSearch-0.7.0
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
