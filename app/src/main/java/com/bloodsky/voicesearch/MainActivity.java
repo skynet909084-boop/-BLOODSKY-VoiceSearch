@@ -33,7 +33,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  Model model; SpeechService speech; Recognizer recognizer;
  TextView status, docs, count; EditText query; LinearLayout results; Button mic,add,clear;
  boolean loading=true, importing=false, destroyed=false; int generation=0;
- Runnable pending;
+ Runnable pending; ScrollView scroll; DocumentReader.Passage displayed; boolean finalSpeech=false;
  int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);return v;}
  Button button(String t){Button b=new Button(this);b.setText(t);b.setAllCaps(false);return b;}
@@ -44,11 +44,11 @@ public class MainActivity extends Activity implements RecognitionListener {
   status=label("Подготовка русской модели…",14);root.addView(status);
   LinearLayout buttons=new LinearLayout(this);add=button("+ Документы");clear=button("Очистить");
   buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(clear,new LinearLayout.LayoutParams(0,-2,1));root.addView(buttons);
-  docs=label("Документы: 0",14);root.addView(docs);
+  docs=label("Документы: 0",14);root.addView(docs);docs.setMaxLines(1);
   mic=button("Начать прослушивание");mic.setEnabled(false);root.addView(mic);
   query=new EditText(this);query.setSingleLine(false);query.setMaxLines(3);query.setHint("Произнесите или введите фразу");root.addView(query);
   count=label("Результаты поиска",15);root.addView(count);
-  ScrollView scroll=new ScrollView(this);results=new LinearLayout(this);results.setOrientation(1);scroll.addView(results);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+  scroll=new ScrollView(this);results=new LinearLayout(this);results.setOrientation(1);scroll.addView(results);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   add.setOnClickListener(v->pick());clear.setOnClickListener(v->confirmClear());mic.setOnClickListener(v->{if(speech!=null)stop();else start();});
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int before,int c){scheduleSearch();}public void afterTextChanged(Editable e){}});
   add.setEnabled(false);clear.setEnabled(false);
@@ -73,27 +73,71 @@ public class MainActivity extends Activity implements RecognitionListener {
   });
  }
  String name(Uri u){try(Cursor c=getContentResolver().query(u,null,null,null,null)){if(c!=null&&c.moveToFirst()){int col=c.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(col>=0)return c.getString(col);}}catch(Exception ignored){}return u.getLastPathSegment()==null?"document":u.getLastPathSegment();}
- void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);docs.setText("Документы: "+names.size()+" · "+passages.size()+" фрагментов"+(names.isEmpty()?"":"\n"+android.text.TextUtils.join(", ",names)));}
+ void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);docs.setText("Документы: "+names.size()+" · "+passages.size()+" фрагментов");}
  void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();});}).show();}
  List<DocumentReader.Passage> load(){ArrayList<DocumentReader.Passage> list=new ArrayList<>();try(FileInputStream in=openFileInput("passages.json")){ByteArrayOutputStream out=new ByteArrayOutputStream();DocumentReader.copy(in,out,128*1024*1024);JSONArray a=new JSONArray(out.toString("UTF-8"));for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);list.add(new DocumentReader.Passage(p.getString(0),p.getString(1),p.getString(2)));}}catch(Exception ignored){}return list;}
  void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list)a.put(new JSONArray().put(p.file).put(p.location).put(p.text));File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
  void scheduleSearch(){
   final int token=++generation;if(pending!=null)handler.removeCallbacks(pending);
-  String q=query.getText().toString();List<DocumentReader.Passage> snapshot=passages;
-  pending=()->searchWorker.execute(()->{List<SearchEngine.Hit> hits=SearchEngine.search(snapshot,q);runOnUiThread(()->{if(!destroyed&&token==generation)render(hits,q);});});
-  handler.postDelayed(pending,180);
+  String q=query.getText().toString();List<DocumentReader.Passage> snapshot=passages; final boolean complete=finalSpeech||speech==null;
+  pending=()->searchWorker.execute(()->{List<SearchEngine.Hit> hits=SearchEngine.search(snapshot,q);runOnUiThread(()->{if(!destroyed&&token==generation)render(hits,q,complete);});});
+  handler.postDelayed(pending,complete?0:280);
  }
- void render(List<SearchEngine.Hit> hits,String q){
-  results.removeAllViews();count.setText(q.trim().isEmpty()?"Результаты поиска":hits.isEmpty()?"Совпадений нет":"Показано совпадений: "+hits.size());
-  String[] words=q.trim().split("\\s+");
-  for(SearchEngine.Hit h:hits){
-   LinearLayout card=new LinearLayout(this);card.setOrientation(1);card.setPadding(dp(12),dp(10),dp(12),dp(10));card.setBackgroundColor(Color.rgb(36,41,52));
-   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);results.addView(card,lp);
-   TextView meta=label(h.p.file+" · "+h.p.location+" · "+(h.score>=2?"точное": "похожее"),13);meta.setTextColor(Color.rgb(135,209,255));card.addView(meta);
-   SpannableString span=new SpannableString(h.p.text);
-   for(String word:words){if(word.isEmpty())continue;Matcher m=Pattern.compile(Pattern.quote(word),Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE).matcher(h.p.text);while(m.find()){span.setSpan(new BackgroundColorSpan(Color.rgb(122,90,25)),m.start(),m.end(),0);}}
-   TextView body=label("",18);body.setText(span);body.setTextIsSelectable(true);card.addView(body);
+ CharSequence highlight(String body,String q){
+  SpannableString span=new SpannableString(body);
+  for(String word:q.trim().split("\\s+")){
+   if(word.isEmpty())continue;
+   Matcher m=Pattern.compile(Pattern.quote(word),Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE).matcher(body);
+   while(m.find())span.setSpan(new BackgroundColorSpan(Color.rgb(122,90,25)),m.start(),m.end(),0);
   }
+  return span;
+ }
+ int overlap(String a,String b){
+  int max=Math.min(110,Math.min(a.length(),b.length()));
+  for(int n=max;n>=15;n--)if(a.regionMatches(a.length()-n,b,0,n))return n;
+  return 0;
+ }
+ String contextAfter(int index,int limit,int chars){
+  if(index<0||index>=passages.size())return "";
+  DocumentReader.Passage first=passages.get(index);String previous=first.text;
+  StringBuilder out=new StringBuilder();
+  for(int i=index+1;i<passages.size()&&i<=index+limit;i++){
+   DocumentReader.Passage next=passages.get(i);
+   if(!next.file.equals(first.file))break;
+   int n=next.location.equals(passages.get(i-1).location)?overlap(previous,next.text):0;
+   String part=next.text.substring(n).trim();
+   if(!part.isEmpty()){
+    if(out.length()>0)out.append(n>0?" ":"\n\n");
+    out.append(part);
+   }
+   previous=next.text;
+   if(out.length()>=chars)break;
+  }
+  return out.toString();
+ }
+ void render(List<SearchEngine.Hit> hits,String q,boolean complete){
+  if(!complete&&q.trim().split("\\s+").length<3&&displayed!=null)return;
+  if(hits.isEmpty()&&!complete&&displayed!=null)return;
+  if(!complete&&!hits.isEmpty()&&displayed==hits.get(0).p)return;
+  boolean changed=hits.isEmpty()||displayed!=hits.get(0).p;
+  displayed=hits.isEmpty()?null:hits.get(0).p;
+  results.removeAllViews();
+  count.setText(q.trim().isEmpty()?"Результаты поиска":hits.isEmpty()?"Совпадений нет":"Найдено: "+hits.size()+" · вопрос и продолжение");
+  for(int rank=0;rank<hits.size()&&rank<8;rank++){
+   SearchEngine.Hit h=hits.get(rank);
+   int index=passages.indexOf(h.p);
+   LinearLayout card=new LinearLayout(this);card.setOrientation(1);card.setPadding(dp(12),dp(10),dp(12),dp(10));card.setBackgroundColor(Color.rgb(36,41,52));
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(12);results.addView(card,lp);
+   TextView meta=label((rank==0?"Лучшее совпадение · ":"")+h.p.file+" · "+h.p.location,13);meta.setTextColor(Color.rgb(135,209,255));card.addView(meta);
+   TextView body=label("",19);body.setText(highlight(h.p.text,q));body.setTextColor(Color.WHITE);body.setTextIsSelectable(true);card.addView(body);
+   String continuation=contextAfter(index,rank==0?18:8,rank==0?3500:1100);
+   if(!continuation.isEmpty()){
+    View line=new View(this);line.setBackgroundColor(Color.rgb(79,89,105));LinearLayout.LayoutParams lineLp=new LinearLayout.LayoutParams(-1,dp(1));lineLp.topMargin=dp(10);lineLp.bottomMargin=dp(8);card.addView(line,lineLp);
+    TextView title=label("Далее в документе",13);title.setTextColor(Color.rgb(135,209,255));card.addView(title);
+    TextView context=label(continuation,18);context.setTextColor(Color.WHITE);context.setTextIsSelectable(true);card.addView(context);
+   }
+  }
+  if(changed)scroll.post(()->scroll.scrollTo(0,0));
  }
  void start(){
   if(loading||model==null)return;
@@ -103,7 +147,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  }
  void stop(){SpeechService s=speech;speech=null;if(s!=null){s.stop();s.shutdown();}if(recognizer!=null){recognizer.close();recognizer=null;}mic.setText("Начать прослушивание");status.setText(model==null?"Модель не готова":"Прослушивание остановлено");getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
  @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==20&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)start();}
- void handle(String json,String key){try{String t=new JSONObject(json).optString(key).trim();if(!t.isEmpty()&&speech!=null){query.setText(t);query.setSelection(query.length());}}catch(Exception ignored){}}
+ void handle(String json,String key){try{String t=new JSONObject(json).optString(key).trim();if(!t.isEmpty()&&speech!=null){finalSpeech=!"partial".equals(key);if(!t.equals(query.getText().toString())){query.setText(t);query.setSelection(query.length());}else if(finalSpeech)scheduleSearch();}}catch(Exception ignored){}}
  @Override public void onPartialResult(String s){handle(s,"partial");}
  @Override public void onResult(String s){handle(s,"text");}
  @Override public void onFinalResult(String s){handle(s,"text");}

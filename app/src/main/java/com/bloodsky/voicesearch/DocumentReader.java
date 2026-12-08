@@ -99,7 +99,7 @@ final class DocumentReader {
   while((n=in.read(buf))!=-1){total+=n;if(total>max)throw new IOException("Слишком большой файл");out.write(buf,0,n);}
  }
  static void add(List<Passage> out,String file,String loc,String raw){
-  String t=raw.replaceAll("[\\s\\u00a0]+"," ").trim();
+  String t=raw.replace("\r\n","\n").replace("\r","\n").replaceAll("[\\t\\x0B\\f\\u00a0 ]+"," ").replaceAll(" *\\n *","\n").trim();
   if(t.isEmpty())return;
   for(int start=0;start<t.length();){
    int end=Math.min(start+480,t.length());
