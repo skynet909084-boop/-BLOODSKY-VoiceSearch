@@ -14,12 +14,13 @@ final class BackupStore {
     private static final long TOTAL=1024L*1024*1024;
     private static final long MAX_FILE=512L*1024*1024;
     static boolean allowed(String name) {
-        return name.equals("settings.json") || name.equals("passages.json") ||
+        return name.equals("complete.json") || name.equals("settings.json") || name.equals("passages.json") ||
             name.equals("exam-bank-update.zip") ||
             name.matches("original-pdfs/[0-9a-f]{64}\\.pdf") ||
             name.matches("original-images/[0-9a-f]{64}\\.pdf\\.img");
     }
     static long limit(String name) {
+        if(name.equals("complete.json"))return 1024;
         if(name.equals("settings.json"))return 4L*1024*1024;
         if(name.equals("passages.json"))return 128L*1024*1024;
         if(name.equals("exam-bank-update.zip"))return 64L*1024*1024;
@@ -54,16 +55,16 @@ final class BackupStore {
         while((n=in.read(buffer))!=-1){count+=n;if(count>max)throw new IOException("Превышен допустимый размер копии");out.write(buffer,0,n);}
         return count;
     }
-    static void add(ZipOutputStream zip,File file,String name,long[] total)throws IOException {
+    static void add(ZipOutputStream zip,File file,String name,long[] total,Set<String> names)throws IOException {
         if(!allowed(name)||!file.isFile())return;
         zip.putNextEntry(new ZipEntry(name));
         try(InputStream in=new FileInputStream(file)){total[0]+=transfer(in,zip,Math.min(limit(name),TOTAL-total[0]));}
-        zip.closeEntry();
+        zip.closeEntry();names.add(name);
     }
     static void exportBackup(Context c,Uri uri,JSONObject settings)throws Exception {
         byte[] meta=settings.toString().getBytes("UTF-8");
         if(meta.length>limit("settings.json"))throw new IOException("Слишком большие настройки");
-        long[] total={meta.length};
+        long[] total={meta.length};Set<String> names=new HashSet<>();names.add("settings.json");
         try(OutputStream raw=c.getContentResolver().openOutputStream(uri,"wt")){
             if(raw==null)throw new IOException("Файл недоступен");
             try(ZipOutputStream zip=new ZipOutputStream(raw)){
@@ -72,9 +73,11 @@ final class BackupStore {
                     File file=new File(c.getFilesDir(),name);
                     if(file.isDirectory()){
                         File[] children=file.listFiles();if(children==null)throw new IOException("Не удалось прочитать "+name);
-                        for(File child:children)add(zip,child,name+"/"+child.getName(),total);
-                    }else add(zip,file,name,total);
+                        for(File child:children)add(zip,child,name+"/"+child.getName(),total,names);
+                    }else add(zip,file,name,total,names);
                 }
+                byte[] complete=new JSONObject().put("entries",names.size()).put("bytes",total[0]).toString().getBytes("UTF-8");
+                zip.putNextEntry(new ZipEntry("complete.json"));zip.write(complete);zip.closeEntry();
             }
         }
     }
@@ -97,22 +100,28 @@ final class BackupStore {
         boolean keepPrevious=false;
         try{
             if(!incoming.mkdir()||!previous.mkdir())throw new IOException("Нет места для восстановления");
-            Set<String> seen=new HashSet<>();long total=0;
+            Set<String> seen=new HashSet<>();long total=0;boolean completed=false;
             try(InputStream raw=c.getContentResolver().openInputStream(uri)){
                 if(raw==null)throw new IOException("Копия недоступна");
                 try(ZipInputStream zip=new ZipInputStream(raw)){
                     ZipEntry entry;
                     while((entry=zip.getNextEntry())!=null){
                         String name=entry.getName();
-                        if(entry.isDirectory()||!allowed(name)||!seen.add(name)||seen.size()>10002)
+                        if(completed||entry.isDirectory()||!allowed(name)||!seen.add(name)||seen.size()>10003)
                             throw new IOException("Недопустимый элемент архива: "+name);
                         File dest=new File(incoming,name),parent=dest.getParentFile();
                         if(!parent.isDirectory()&&!parent.mkdirs())throw new IOException("Не удалось создать папку");
-                        try(OutputStream out=new FileOutputStream(dest)){total+=transfer(zip,out,Math.min(limit(name),TOTAL-total));}
+                        if(name.equals("complete.json")){
+                            try(OutputStream out=new FileOutputStream(dest)){transfer(zip,out,limit(name));}
+                            completed=true;
+                        }else try(OutputStream out=new FileOutputStream(dest)){total+=transfer(zip,out,Math.min(limit(name),TOTAL-total));}
                         zip.closeEntry();
                     }
                 }
             }
+            if(!completed)throw new IOException("Резервная копия не завершена");
+            JSONObject footer=new JSONObject(read(new File(incoming,"complete.json"),1024));
+            if(footer.getInt("entries")!=seen.size()-1||footer.getLong("bytes")!=total)throw new IOException("Резервная копия неполная");
             JSONObject s=new JSONObject(read(new File(incoming,"settings.json"),4*1024*1024));validateSettings(s);
             File passages=new File(incoming,"passages.json");
             if(passages.exists()){
