@@ -28,6 +28,8 @@ import java.util.regex.*;
 public class MainActivity extends Activity implements RecognitionListener {
  final ExecutorService io=Executors.newSingleThreadExecutor();
  final ExecutorService searchWorker=Executors.newSingleThreadExecutor();
+ final ExecutorService previewWorker=Executors.newSingleThreadExecutor();
+ volatile int previewEpoch=0;
  final android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
  List<DocumentReader.Passage> passages=new ArrayList<>();
  Model model; SpeechService speech; Recognizer recognizer;
@@ -66,6 +68,7 @@ public class MainActivity extends Activity implements RecognitionListener {
    for(Uri u:uris){String name=name(u);try{
     List<DocumentReader.Passage> imported=DocumentReader.read(this,u,name);
     if(imported.isEmpty())throw new IOException("Нет извлекаемого текста (возможно, скан)");
+    if(PdfPreview.isPdf(name))PdfPreview.store(this,u,name);
     all.removeIf(p->p.file.equals(name));all.addAll(imported);
    }catch(Exception e){errors.append(name).append(": ").append(e.getMessage()).append('\n');}}
    try{save(all);}catch(Exception e){errors.append("Сохранение: ").append(e.getMessage());}
@@ -74,7 +77,7 @@ public class MainActivity extends Activity implements RecognitionListener {
  }
  String name(Uri u){try(Cursor c=getContentResolver().query(u,null,null,null,null)){if(c!=null&&c.moveToFirst()){int col=c.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(col>=0)return c.getString(col);}}catch(Exception ignored){}return u.getLastPathSegment()==null?"document":u.getLastPathSegment();}
  void refreshDocs(){Set<String> names=new LinkedHashSet<>();for(DocumentReader.Passage p:passages)names.add(p.file);docs.setText("Документы: "+names.size()+" · "+passages.size()+" фрагментов");}
- void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();});}).show();}
+ void confirmClear(){new AlertDialog.Builder(this).setTitle("Удалить локальную поисковую базу?").setMessage("Исходные файлы не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{passages=new ArrayList<>();refreshDocs();scheduleSearch();io.execute(()->{new File(getFilesDir(),"passages.json").delete();PdfPreview.clear(this);});}).show();}
  List<DocumentReader.Passage> load(){ArrayList<DocumentReader.Passage> list=new ArrayList<>();try(FileInputStream in=openFileInput("passages.json")){ByteArrayOutputStream out=new ByteArrayOutputStream();DocumentReader.copy(in,out,128*1024*1024);JSONArray a=new JSONArray(out.toString("UTF-8"));for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);list.add(new DocumentReader.Passage(p.getString(0),p.getString(1),p.getString(2)));}}catch(Exception ignored){}return list;}
  void save(List<DocumentReader.Passage> list)throws Exception{JSONArray a=new JSONArray();for(DocumentReader.Passage p:list)a.put(new JSONArray().put(p.file).put(p.location).put(p.text));File tmp=new File(getFilesDir(),"passages.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));}if(!tmp.renameTo(new File(getFilesDir(),"passages.json")))throw new IOException("Не удалось сохранить базу");}
  void scheduleSearch(){
@@ -121,23 +124,55 @@ public class MainActivity extends Activity implements RecognitionListener {
   if(!complete&&!hits.isEmpty()&&displayed==hits.get(0).p)return;
   boolean changed=hits.isEmpty()||displayed!=hits.get(0).p;
   displayed=hits.isEmpty()?null:hits.get(0).p;
+  final int epoch=++previewEpoch;
   results.removeAllViews();
   count.setText(q.trim().isEmpty()?"Результаты поиска":hits.isEmpty()?"Совпадений нет":"Найдено: "+hits.size()+" · вопрос и продолжение");
+  int pdfPreviews=0;
   for(int rank=0;rank<hits.size()&&rank<8;rank++){
    SearchEngine.Hit h=hits.get(rank);
    int index=passages.indexOf(h.p);
    LinearLayout card=new LinearLayout(this);card.setOrientation(1);card.setPadding(dp(12),dp(10),dp(12),dp(10));card.setBackgroundColor(Color.rgb(36,41,52));
    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(12);results.addView(card,lp);
    TextView meta=label((rank==0?"Лучшее совпадение · ":"")+h.p.file+" · "+h.p.location,13);meta.setTextColor(Color.rgb(135,209,255));card.addView(meta);
-   TextView body=label("",19);body.setText(highlight(h.p.text,q));body.setTextColor(Color.WHITE);body.setTextIsSelectable(true);card.addView(body);
+   LinearLayout textFallback=new LinearLayout(this);textFallback.setOrientation(1);
+   boolean hasPdf=PdfPreview.pageNumber(h.p)>0;
+   if(hasPdf&&PdfPreview.source(this,h.p.file).isFile()&&pdfPreviews<2){pdfPreviews++;showPdf(card,textFallback,h.p,q,epoch);}
+   else if(hasPdf&&!PdfPreview.source(this,h.p.file).isFile()){TextView note=label("Для показа оригинала PDF добавьте этот файл повторно",13);note.setTextColor(Color.rgb(255,200,105));card.addView(note);}
+   card.addView(textFallback);
+   TextView body=label("",19);body.setText(highlight(h.p.text,q));body.setTextColor(Color.WHITE);body.setTextIsSelectable(true);textFallback.addView(body);
    String continuation=contextAfter(index,rank==0?18:8,rank==0?3500:1100);
    if(!continuation.isEmpty()){
-    View line=new View(this);line.setBackgroundColor(Color.rgb(79,89,105));LinearLayout.LayoutParams lineLp=new LinearLayout.LayoutParams(-1,dp(1));lineLp.topMargin=dp(10);lineLp.bottomMargin=dp(8);card.addView(line,lineLp);
-    TextView title=label("Далее в документе",13);title.setTextColor(Color.rgb(135,209,255));card.addView(title);
-    TextView context=label(continuation,18);context.setTextColor(Color.WHITE);context.setTextIsSelectable(true);card.addView(context);
+    View line=new View(this);line.setBackgroundColor(Color.rgb(79,89,105));LinearLayout.LayoutParams lineLp=new LinearLayout.LayoutParams(-1,dp(1));lineLp.topMargin=dp(10);lineLp.bottomMargin=dp(8);textFallback.addView(line,lineLp);
+    TextView title=label("Далее в документе",13);title.setTextColor(Color.rgb(135,209,255));textFallback.addView(title);
+    TextView context=label(continuation,18);context.setTextColor(Color.WHITE);context.setTextIsSelectable(true);textFallback.addView(context);
    }
   }
   if(changed)scroll.post(()->scroll.scrollTo(0,0));
+ }
+ void showPdf(LinearLayout card,LinearLayout fallback,DocumentReader.Passage p,String q,int epoch){
+  LinearLayout preview=new LinearLayout(this);preview.setOrientation(1);card.addView(preview);
+  TextView info=label("Загрузка оригинальной страницы PDF…",13);info.setTextColor(Color.rgb(135,209,255));preview.addView(info);
+  int width=Math.min(1800,Math.max(950,getResources().getDisplayMetrics().widthPixels*2));
+  previewWorker.execute(()->{
+   if(epoch!=previewEpoch)return;
+   try{
+    PdfPreview.Result image=PdfPreview.render(this,p,q,width);
+    runOnUiThread(()->{
+     if(destroyed||epoch!=previewEpoch){image.recycle();return;}
+     info.setText(image.localized?"Оригинальный фрагмент PDF":"Оригинальная страница PDF · точное место не определено");
+     addPdfImage(preview,image.page);
+     if(image.next!=null){
+      TextView next=label("Продолжение · следующая страница",13);next.setTextColor(Color.rgb(135,209,255));preview.addView(next);
+      addPdfImage(preview,image.next);
+     }
+     fallback.setVisibility(View.GONE);
+    });
+   }catch(Exception e){runOnUiThread(()->{if(!destroyed&&epoch==previewEpoch)info.setText("Не удалось показать PDF · отображается текст");});}
+  });
+ }
+ void addPdfImage(LinearLayout container,android.graphics.Bitmap bitmap){
+  ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(bitmap);image.setContentDescription("Оригинальное изображение страницы PDF");
+  container.addView(image,new LinearLayout.LayoutParams(-1,-2));
  }
  void start(){
   if(loading||model==null)return;
@@ -154,5 +189,5 @@ public class MainActivity extends Activity implements RecognitionListener {
  @Override public void onError(Exception e){stop();status.setText("Ошибка: "+e.getMessage());}
  @Override public void onTimeout(){stop();}
  @Override protected void onStop(){super.onStop();if(speech!=null)stop();}
- @Override protected void onDestroy(){destroyed=true;if(speech!=null)stop();if(model!=null)model.close();handler.removeCallbacksAndMessages(null);io.shutdown();searchWorker.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){destroyed=true;previewEpoch++;previewWorker.shutdownNow();if(speech!=null)stop();if(model!=null)model.close();handler.removeCallbacksAndMessages(null);io.shutdown();searchWorker.shutdownNow();super.onDestroy();}
 }
