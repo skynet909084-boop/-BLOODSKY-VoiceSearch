@@ -54,6 +54,8 @@ jobs:
                       print("Validated exam bank:", n, "questions,", a, "answers")
           PY
           cp exam-bank.zip app/src/main/assets/exam-bank.zip
+      - name: Run search regression tests
+        run: gradle --no-daemon :app:testDebugUnitTest
       - run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
